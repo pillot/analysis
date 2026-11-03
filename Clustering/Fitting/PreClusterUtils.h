@@ -1,7 +1,9 @@
 #ifndef PRECLUSTERUTILS_H_
 #define PRECLUSTERUTILS_H_
 
+#include <algorithm>
 #include <cmath>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -229,6 +231,36 @@ std::pair<double, double> GetChargeFraction(const gsl::span<const Digit> digits,
 }
 
 //_________________________________________________________________________________________________
+std::pair<double, double> GetMinChargeIntegral(const gsl::span<const Digit> digits, double localX, double localY,
+                                               double k3x, double k3y, double chargeNB, double chargeB)
+{
+  /// return the smallest charge integral seen by digits on both cathodes given the cluster position
+  /// using custom Mathieson functions if both k3x & k3y > 0. or the default response otherwise
+
+  if (digits.empty()) {
+    LOGP(warning, "GetMinChargeIntegral: list of digits is empty");
+    return std::make_pair(0., 0.);
+  }
+
+  int station = (digits[0].getDetID() / 100 - 1) / 2;
+  const MathiesonIntegrator integrate = GetMathiesonIntegrator(station, k3x, k3y);
+  const auto& segmentation = o2::mch::mapping::segmentation(digits[0].getDetID());
+
+  std::pair<double, double> minCharge{numeric_limits<double>::max(), numeric_limits<double>::max()};
+
+  for (const auto& digit : digits) {
+    auto qPad = GetChargeFraction(digit, localX, localY, integrate);
+    if (segmentation.isBendingPad(digit.getPadID())) {
+      minCharge.second = std::min(minCharge.second, qPad * chargeB);
+    } else {
+      minCharge.first = std::min(minCharge.first, qPad * chargeNB);
+    }
+  }
+
+  return minCharge;
+}
+
+//_________________________________________________________________________________________________
 bool IsFittable(const gsl::span<const Digit> digits)
 {
   /// return true if the precluster has enough constraints to be fitted
@@ -417,7 +449,6 @@ TCanvas* DrawPreClusterInfo(std::vector<TH1*>& histos, const char* extension = "
   l->AddEntry(histos[2], "Non Bending", "l");
   l->Draw("same");
 
-  int i(0);
   for (int i = 1; i < 9; ++i) {
     c->cd(i + 1);
     gPad->SetLogy(logy[i]);
@@ -484,6 +515,86 @@ TCanvas* DrawPreClusterInfoVsWire(std::vector<TH1*>& histos, const char* extensi
     c->cd(++i);
     gPad->SetLogz();
     h->Draw("colz");
+  }
+
+  return c;
+}
+
+//_________________________________________________________________________________________________
+void CreatePreClusterInfoVsMinCharge(std::vector<TH1*>& histos, const char* extension = "")
+{
+  /// create histograms of precluster characteristics versus smallest digit charge integral
+
+  histos.emplace_back(new TH1F(Form("hMinChargeNB%s", extension),
+                               "smallest digit charge integral NB;min charge NB (ADC)", 500, -0.5, 499.5));
+  histos.emplace_back(new TH1F(Form("hMinChargeB%s", extension),
+                               "smallest digit charge integral B;min charge B (ADC)", 500, -0.5, 499.5));
+  histos.emplace_back(new TH2F(Form("hChargeNBVsMinChargeNB%s", extension),
+                               "cluster charge NB vs smallest digit charge integral NB;min charge NB (ADC);charge NB (ADC)",
+                               500, -0.5, 499.5, 5000, -0.25, 49999.75));
+  histos.back()->GetYaxis()->SetTitleOffset(1.5);
+  histos.emplace_back(new TH2F(Form("hChargeBVsMinChargeB%s", extension),
+                               "cluster charge B vs smallest digit charge integral B;min charge B (ADC);charge B (ADC)",
+                               500, -0.5, 499.5, 5000, -0.25, 49999.75));
+  histos.back()->GetYaxis()->SetTitleOffset(1.5);
+  histos.emplace_back(new TH2F(Form("hMinChargeNBB%s", extension),
+                               "smallest digit charge integral B vs NB;min charge NB (ADC);min charge B (ADC)",
+                               500, -0.5, 499.5, 500, -0.5, 499.5));
+  histos.back()->GetYaxis()->SetTitleOffset(1.5);
+  histos.emplace_back(new TH2F(Form("hChargeAsymmVsMinCharge%s", extension),
+                               "cluster charge asymmetry vs smallest digit charge integral;min charge (ADC);(NB-B)/(NB+B)",
+                               500, -0.5, 499.5, 201, -1.005, 1.005));
+  histos.back()->GetYaxis()->SetTitleOffset(1.5);
+  histos.emplace_back(new TH2F(Form("hDimXVsMinChargeNB%s", extension),
+                               "cluster size X vs smallest digit charge integral NB;min charge NB (ADC);size X (#pads)",
+                               500, -0.5, 499.5, 21, -0.5, 20.5));
+  histos.emplace_back(new TH2F(Form("hDimYVsMinChargeB%s", extension),
+                               "cluster size Y vs smallest digit charge integral B;min charge B (ADC);size Y (#pads)",
+                               500, -0.5, 499.5, 21, -0.5, 20.5));
+
+  for (auto h : histos) {
+    h->SetDirectory(0);
+  }
+}
+
+//_________________________________________________________________________________________________
+void FillPreClusterInfoVsMinCharge(double chargeNB, double chargeB, int sizeX, int sizeY,
+                                   double minChargeNB, double minChargeB, std::vector<TH1*>& histos)
+{
+  /// fill histograms of precluster characteristics versus smallest digit charge integral
+
+  double chargeAsymm = (chargeNB - chargeB) / (chargeNB + chargeB);
+  double minCharge = std::min(minChargeNB, minChargeB);
+
+  histos[0]->Fill(minChargeNB);
+  histos[1]->Fill(minChargeB);
+  histos[2]->Fill(minChargeNB, chargeNB);
+  histos[3]->Fill(minChargeB, chargeB);
+  histos[4]->Fill(minChargeNB, minChargeB);
+  histos[5]->Fill(minCharge, chargeAsymm);
+  histos[6]->Fill(minChargeNB, sizeX);
+  histos[7]->Fill(minChargeB, sizeY);
+}
+
+//_________________________________________________________________________________________________
+TCanvas* DrawPreClusterInfoVsMinCharge(std::vector<TH1*>& histos, const char* extension = "")
+{
+  /// draw histograms of precluster characteristics versus smallest digit charge integral
+
+  static int logy[] = {1, 1, 0, 0, 0, 0, 0, 0};
+  static int logz[] = {0, 0, 1, 1, 1, 1, 1, 1};
+  static const char* opt[] = {"", "", "colz", "colz", "colz", "colz", "colz", "colz"};
+
+  TCanvas* c = new TCanvas(Form("preClusterInfoVsMinCharge%s", extension),
+                           Form("precluster characteristics versus smallest digit charge integral%s", extension),
+                           10, 10, 1200, 600);
+  c->Divide(4, 2);
+
+  for (int i = 0; i < 8; ++i) {
+    c->cd(i + 1);
+    gPad->SetLogy(logy[i]);
+    gPad->SetLogz(logz[i]);
+    histos[i]->Draw(opt[i]);
   }
 
   return c;

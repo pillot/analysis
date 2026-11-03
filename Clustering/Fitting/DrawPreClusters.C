@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <utility>
 #include <vector>
@@ -75,6 +76,11 @@ void DrawPreClusters(int run, bool applyTrackSelection = false, bool applyCluste
   CreatePreClusterInfoVsWire(preClusterInfoVsWireSt[1], "St2");
   CreatePreClusterInfoVsWire(preClusterInfoVsWireSt[2], "St345");
 
+  std::vector<TH1*> preClusterInfoVsMinCharge[3] = {{}, {}, {}};
+  CreatePreClusterInfoVsMinCharge(preClusterInfoVsMinCharge[0], "St1");
+  CreatePreClusterInfoVsMinCharge(preClusterInfoVsMinCharge[1], "St2");
+  CreatePreClusterInfoVsMinCharge(preClusterInfoVsMinCharge[2], "St345");
+
   TH3* hPreClusterInfo3D[4] = {nullptr, nullptr, nullptr, nullptr};
   hPreClusterInfo3D[0] = CreatePreClusterInfo3D("St1");
   hPreClusterInfo3D[1] = CreatePreClusterInfo3D("St2");
@@ -92,6 +98,7 @@ void DrawPreClusters(int run, bool applyTrackSelection = false, bool applyCluste
 
   int nClusters = dataReader->GetEntries(false);
   int iCluster = 0;
+  auto tStart = std::chrono::high_resolution_clock::now();
   while (dataReader->Next()) {
     if (++iCluster % 100000 == 0) {
       std::cout << "\rprocessing cluster " << iCluster << " / " << nClusters << "..." << std::flush;
@@ -131,10 +138,42 @@ void DrawPreClusters(int run, bool applyTrackSelection = false, bool applyCluste
       continue;
     }
 
+    // cut on cluster size
+    // if (applyClusterSelection && sizeX < 2) {
+    // if (applyClusterSelection && (sizeX < 2 || sizeY < 2)) {
+    //   continue;
+    // }
+
+    // cut on cluster size asymmetry
+    // if (applyClusterSelection && (sizeY > sizeX + 3 || sizeX > sizeY + 2)) {
+    //   continue;
+    // }
+
+    // check if precluster pass the fit selection
+    // if (applyClusterSelection && !IsFittable(selectedDigits)) {
+    //   continue;
+    // }
+
     // reject composite preclusters
     if (IsComposite(selectedDigits, true)) {
       continue;
     }
+
+    // cut on cluster charge
+    auto [chargeNB, chargeB] = GetCharge(selectedDigits, run < 300000);
+    // double charge = 0.5 * (chargeNB + chargeB);
+    // if (applyClusterSelection && charge < 4000.) {
+    //   continue;
+    // }
+
+    // cut on cluster charge asymmetry
+    double chargeAsymm = (chargeNB - chargeB) / (chargeNB + chargeB);
+    if (applyClusterSelection && std::abs(chargeAsymm) > 0.5) {
+      continue;
+    }
+    // if (applyClusterSelection && (chargeAsymm >= -0.2 || chargeAsymm < -0.3)) {
+    //   continue;
+    // }
 
     // cut on distance to closest wire
     double localX, localY, k3x = -1., k3y = -1.;
@@ -155,22 +194,6 @@ void DrawPreClusters(int run, bool applyTrackSelection = false, bool applyCluste
     //   continue;
     // }
 
-    // cut on cluster charge
-    auto [chargeNB, chargeB] = GetCharge(selectedDigits, run < 300000);
-    // double charge = 0.5 * (chargeNB + chargeB);
-    // if (applyClusterSelection && charge < 4000.) {
-    //   continue;
-    // }
-
-    // cut on cluster charge asymmetry
-    double chargeAsymm = (chargeNB - chargeB) / (chargeNB + chargeB);
-    if (applyClusterSelection && std::abs(chargeAsymm) > 0.5) {
-      continue;
-    }
-    // if (applyClusterSelection && (chargeAsymm >= -0.2 || chargeAsymm < -0.3)) {
-    //   continue;
-    // }
-
     // use fitted charge or correct pad charge and re-cut on cluster charge asymmetry
     if (correctCharge || useFitCharge) {
       if (useFitCharge) {
@@ -187,19 +210,9 @@ void DrawPreClusters(int run, bool applyTrackSelection = false, bool applyCluste
       }
     }
 
-    // cut on cluster size
-    // if (applyClusterSelection && sizeX < 2) {
-    // if (applyClusterSelection && (sizeX < 2 || sizeY < 2)) {
-    //   continue;
-    // }
-
-    // cut on cluster size asymmetry
-    // if (applyClusterSelection && (sizeY > sizeX + 3 || sizeX > sizeY + 2)) {
-    //   continue;
-    // }
-
-    // check if precluster pass the fit selection
-    // if (applyClusterSelection && !IsFittable(selectedDigits)) {
+    // cut on the smallest digit charge from the theoretical Mathieson distribution
+    auto [minChargeNB, minChargeB] = GetMinChargeIntegral(selectedDigits, localX, localY, k3x, k3y, chargeNB, chargeB);
+    // if (applyClusterSelection && (minChargeNB < 5. || minChargeB < 5.)) {
     //   continue;
     // }
 
@@ -228,6 +241,7 @@ void DrawPreClusters(int run, bool applyTrackSelection = false, bool applyCluste
     FillPreClusterInfo(chargeNB, chargeB, sizeX, sizeY, preClusterInfoSt[iSt]);
     FillPreClusterInfo3D(chargeNB, chargeB, dx, hPreClusterInfo3D[iSt]);
     FillPreClusterInfoVsWire(chargeNB, chargeB, dx, preClusterInfoVsWireSt[iSt]);
+    FillPreClusterInfoVsMinCharge(chargeNB, chargeB, sizeX, sizeY, minChargeNB, minChargeB, preClusterInfoVsMinCharge[iSt]);
 
     for (const auto& digit : selectedDigits) {
       // if (!(&digit == digitMaxB || &digit == digitMaxNB)) {
@@ -238,7 +252,9 @@ void DrawPreClusters(int run, bool applyTrackSelection = false, bool applyCluste
       FillDigitChargeInfo(digit, digitChargeInfoSt[iSt], chargeAsymm, run < 300000);
     }
   }
-  cout << "\r\033[Kprocessing completed" << endl;
+  auto tEnd = std::chrono::high_resolution_clock::now();
+  std::chrono::duration<double> timer = tEnd - tStart;
+  cout << "\r\033[Kprocessing completed. Duration = " << timer.count() << " s" << endl;
 
   dataFileIn->Close();
 
@@ -253,6 +269,10 @@ void DrawPreClusters(int run, bool applyTrackSelection = false, bool applyCluste
   auto cwSt1 = DrawPreClusterInfoVsWire(preClusterInfoVsWireSt[0], "St1");
   auto cwSt2 = DrawPreClusterInfoVsWire(preClusterInfoVsWireSt[1], "St2");
   auto cwSt345 = DrawPreClusterInfoVsWire(preClusterInfoVsWireSt[2], "St345");
+
+  auto cdSt1 = DrawPreClusterInfoVsMinCharge(preClusterInfoVsMinCharge[0], "St1");
+  auto cdSt2 = DrawPreClusterInfoVsMinCharge(preClusterInfoVsMinCharge[1], "St2");
+  auto cdSt345 = DrawPreClusterInfoVsMinCharge(preClusterInfoVsMinCharge[2], "St345");
 
   auto ct = DrawDigitTimeInfo(digitTimeInfo);
   auto cc = DrawDigitChargeInfo(digitChargeInfo);
@@ -272,6 +292,9 @@ void DrawPreClusters(int run, bool applyTrackSelection = false, bool applyCluste
   cwSt1->Write();
   cwSt2->Write();
   cwSt345->Write();
+  cdSt1->Write();
+  cdSt2->Write();
+  cdSt345->Write();
   ct->Write();
   cc->Write();
   ccSt1->Write();

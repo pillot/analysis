@@ -65,7 +65,13 @@ void DrawPreClustersComp(std::string file1 = "displays.root", std::string file2 
     hRat->Draw();
   };
 
+  auto cMinCharge = new TCanvas("MinChargeComp", "smallest digit charge integral", 10, 10, 1200, 600);
+  cMinCharge->Divide(3, 2);
+  auto cMinChargeRat = new TCanvas("MinChargeRat", "smallest digit charge integral ratio", 10, 10, 1200, 600);
+  cMinChargeRat->Divide(3, 2);
+
   std::string sStation[] = {"St1", "St2", "St345"};
+  int iSt = -1;
   for (auto sSt : sStation) {
 
     auto cName = fmt::format("preClusterInfo{}", sSt);
@@ -160,11 +166,36 @@ void DrawPreClustersComp(std::string file1 = "displays.root", std::string file2 
         hDraw(h, j, 1., -1.);
       }
     }
-    for (size_t i = 0; i < chargeLimits.size(); ++i) {
-      cRat->cd(i + 1);
-      hDrawRat(hAsymm[0][i], hAsymm[1][i], 1., -1., 0.5, 1.5);
+    if (hAsymm[0].size() > 0 && hAsymm[1].size() > 0) {
+      for (size_t i = 0; i < chargeLimits.size(); ++i) {
+        cRat->cd(i + 1);
+        hDrawRat(hAsymm[0][i], hAsymm[1][i], 1., -1., 0.5, 1.5);
+      }
     }
     c->cd(1);
+    l->Clone()->Draw("same");
+
+    ++iSt;
+    cName = fmt::format("preClusterInfoVsMinCharge{}", sSt);
+    std::string hNameBase3[] = {"hMinChargeNB", "hMinChargeB"};
+    for (int i = 0; i < 2; ++i) {
+      auto hName = fmt::format("{}{}", hNameBase3[i], sSt);
+      TH1* h[2] = {nullptr, nullptr};
+      for (int j = 0; j < 2; ++j) {
+        h[j] = GetClone<TH1>(f[j], cName, hName, fmt::format("_{}", j + 1));
+        if (h[j] == nullptr) {
+          continue;
+        }
+        cMinCharge->cd(3 * i + iSt + 1);
+        gPad->SetLogy();
+        hDraw(h[j], j, 1., -1.);
+      }
+      if (h[0] != nullptr && h[1] != nullptr) {
+        cMinChargeRat->cd(3 * i + iSt + 1);
+        hDrawRat(h[0], h[1], 1., -1., 0.7, 1.3);
+      }
+    }
+    cMinCharge->cd(1);
     l->Clone()->Draw("same");
   }
 
@@ -180,7 +211,7 @@ T* GetObject(TFile& f, std::string objectName)
 
   auto o = f.FindObjectAny(objectName.c_str());
   if (o == nullptr) {
-    LOGP(error, "object {} not found", objectName);
+    LOGP(error, "object {} not found in {}", objectName, f.GetName());
   }
 
   return static_cast<T*>(o);
@@ -192,7 +223,12 @@ T* GetClone(TFile& f, std::string canvasName, std::string objectName, std::strin
 {
   /// return a clone of the object from the canvas
 
-  auto o = GetObject<TCanvas>(f, canvasName)->FindObject(objectName.c_str());
+  auto c = GetObject<TCanvas>(f, canvasName);
+  if (c == nullptr) {
+    return nullptr;
+  }
+
+  auto o = c->FindObject(objectName.c_str());
   if (o == nullptr) {
     LOGP(error, "object {} in canvas {} not found", objectName, canvasName);
     exit(-1);
