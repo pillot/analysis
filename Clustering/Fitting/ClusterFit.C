@@ -34,8 +34,8 @@ static constexpr double pi = 3.14159265358979323846;
 void ClusterFit(int run, bool fitAsymm = true, std::string errorMode = "MLS", double errorAlpha = 1.,
                 double k3x = 0.3, double k3y = 0.3, bool correctCharge = false,
                 std::array<int, 6> fix = {0, 0, 1, 1, 0, 0},
-                std::string inFile = "clusters.root", std::string outFile = "newclusters.root",
-                double minADCFit = 0.)
+                double minADC = 14., double minADCFit = 0.,
+                std::string inFile = "clusters.root", std::string outFile = "newclusters.root")
 {
   /// fit the digits attached to the selected clusters with Mathieson functions
   /// fitAsymm = true --> fit bending and non-bending cluster charge separately
@@ -89,7 +89,6 @@ void ClusterFit(int run, bool fitAsymm = true, std::string errorMode = "MLS", do
   int selected = 0;
   int fitted = 0;
   int selected2 = 0;
-  auto adcFitThreshold = std::abs(minADCFit);
   auto tStart = std::chrono::high_resolution_clock::now();
   while (dataReader->Next()) {
     if (++iCluster % 10000 == 0) {
@@ -122,8 +121,18 @@ void ClusterFit(int run, bool fitAsymm = true, std::string errorMode = "MLS", do
       continue;
     }
 
+    // check if precluster pass the fit selection
+    if (!IsFittable(selectedDigits)) {
+      continue;
+    }
+
     // reject composite preclusters
     if (IsComposite(selectedDigits, true)) {
+      continue;
+    }
+
+    // cut on digit charge
+    if (!PassChargeThreshold(selectedDigits, minADC, run < 300000)) {
       continue;
     }
 
@@ -134,22 +143,17 @@ void ClusterFit(int run, bool fitAsymm = true, std::string errorMode = "MLS", do
       continue;
     }
 
-    // check if precluster pass the fit selection
-    if (!IsFittable(selectedDigits)) {
-      continue;
-    }
-
     ++selected;
 
     // init fit parameters (x, y, k3x, k3y, qBtot, qNBtot)
     auto local = GlobalToLocal(cluster->getDEId(), cluster->x, cluster->y, cluster->z, run < 300000);
-    // correct charge total bending and charge total nonbending
+    std::array<double, 6> param = {local.x(), local.y(), k3x, k3y, chargeB, chargeNB};
+    // init with corrected charge if requested
     if (correctCharge) {
       auto [chargeFracNB, chargeFracB] = GetChargeFraction(selectedDigits, local.x(), local.y());
-      chargeNB /= chargeFracNB;
-      chargeB /= chargeFracB;
+      param[4] /= chargeFracB;
+      param[5] /= chargeFracNB;
     }
-    std::array<double, 6> param = {local.x(), local.y(), k3x, k3y, chargeB, chargeNB};
 
     // do the fit
     auto result = Fit(selectedDigits, param, fix, fitAsymm, errorMode, errorAlpha);
@@ -166,19 +170,17 @@ void ClusterFit(int run, bool fitAsymm = true, std::string errorMode = "MLS", do
     pvalue = result.Prob();
     ++fitted;
 
-    // cut on digit ADC values from the fit
+    // cut on digit ADC values from the fit, using corrected charge on both cathodes if not fitted
     if (minADCFit != 0.) {
-      bool skip = false;
-      for (const auto& digit : selectedDigits) {
-        if (GetChargeIntegral(digit, fitParameters) < adcFitThreshold) {
-          skip = true;
-          break; // stop checking further digits if one fails
-        }
+      auto fitChargeB = fitParameters[4];
+      auto fitChargeNB = fitParameters[5];
+      if (!fitAsymm) {
+        auto [chargeFracNB, chargeFracB] = GetChargeFraction(selectedDigits, fitParameters[0], fitParameters[1]);
+        fitChargeB = chargeB / chargeFracB;
+        fitChargeNB = chargeNB / chargeFracNB;
       }
-      if (skip && minADCFit > 0.) { // skip clusters with at least one ADCfit < minADCFit
-        continue;
-      }
-      if (!skip && minADCFit < 0.) { // skip clusters where all ADCfit > |minADCFit| (keep only those rejected by the positive cut)
+      if (!PassChargeIntegralThreshold(selectedDigits, fitParameters[0], fitParameters[1], fitParameters[2],
+                                       fitParameters[3], fitChargeNB, fitChargeB, minADCFit)) {
         continue;
       }
     }

@@ -38,6 +38,7 @@ void SetupRun2Mathieson();
 void DrawPreClusters(int run, bool applyTrackSelection = false, bool applyClusterSelection = false,
                      bool applyTimeSelection = false, bool correctCharge = false,
                      bool useFitPos = false, bool useFitCharge = false,
+                     double minADC = 14., double minADCFit = 0.,
                      const char* inFile = "clusters.root", const char* outFile = "displays.root")
 {
   /// draw precluster and associated digits informations
@@ -159,6 +160,11 @@ void DrawPreClusters(int run, bool applyTrackSelection = false, bool applyCluste
       continue;
     }
 
+    // cut on digit charge
+    if (!PassChargeThreshold(selectedDigits, minADC, run < 300000)) {
+      continue;
+    }
+
     // cut on cluster charge
     auto [chargeNB, chargeB] = GetCharge(selectedDigits, run < 300000);
     // double charge = 0.5 * (chargeNB + chargeB);
@@ -212,9 +218,10 @@ void DrawPreClusters(int run, bool applyTrackSelection = false, bool applyCluste
 
     // cut on the smallest digit charge from the theoretical Mathieson distribution
     auto [minChargeNB, minChargeB] = GetMinChargeIntegral(selectedDigits, localX, localY, k3x, k3y, chargeNB, chargeB);
-    // if (applyClusterSelection && (minChargeNB < 5. || minChargeB < 5.)) {
-    //   continue;
-    // }
+    if (applyClusterSelection && ((minADCFit > 0. && (minChargeNB < minADCFit || minChargeB < minADCFit)) ||
+                                  (minADCFit < 0. && minChargeNB >= -minADCFit && minChargeB >= -minADCFit))) {
+      continue;
+    }
 
     // double maxChargeB = -1;
     // Digit* digitMaxB = nullptr;

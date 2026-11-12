@@ -35,16 +35,20 @@ static constexpr double pi = 3.14159265358979323846;
 
 // We fill a THnSparse (8 axis) with k3x, k3y and others information of the pre-cluster, to be treated later in ProjectionK3Sparse.C
 void K3Sparse(int run, const char* inFile = "clusters.root", const char* outFile = "residuals_sparse.root",
-              double minADCFit = 5)
+              double minADC = 14., double minADCFit = 5.)
 {
 
   /// load CCDB objects
   InitFromCCDB(run, true, true, false);
 
-  auto adcFitThreshold = std::abs(minADCFit);
+  if (minADC != 0.) {
+    std::cout << "-- WARNING -- : ADC selection is activated" << std::endl;
+    std::cout << "SELECTION : ADC >= " << std::abs(minADC) << std::endl;
+  }
+
   if (minADCFit != 0.) {
     std::cout << "-- WARNING -- : Fit ADC selection is activated" << std::endl;
-    std::cout << "SELECTION : Fit ADC >= " << adcFitThreshold << std::endl;
+    std::cout << "SELECTION : Fit ADC >= " << std::abs(minADCFit) << std::endl;
   }
 
   // load histograms
@@ -95,7 +99,7 @@ void K3Sparse(int run, const char* inFile = "clusters.root", const char* outFile
   int discarded_cut_k3 = 0;
   int discarded_cut_ADC = 0;
   while (dataReader->Next()) {
-    if (++iCluster % 10000 == 0) {
+    if (++iCluster % 100000 == 0) {
       std::cout << "\rprocessing cluster " << iCluster << " / " << nClusters
                 << "..." << std::flush;
     }
@@ -127,20 +131,33 @@ void K3Sparse(int run, const char* inFile = "clusters.root", const char* outFile
       continue;
     }
 
+    // check if precluster pass the fit selection if needed (N° pads, size, ...)
+    if (!IsFittable(selectedDigits)) {
+      continue;
+    }
+
     // reject composite preclusters
     if (IsComposite(selectedDigits, true)) {
       continue;
     }
 
-    // check if precluster pass the fit selection if needed (N° pads, size, ...)
-    if (!IsFittable(selectedDigits)) {
+    // cut on digit charge
+    if (!PassChargeThreshold(selectedDigits, minADC, run < 300000)) {
       continue;
     }
 
     // cut on precluster charge asymmetry
     auto [chargeNB, chargeB] = GetCharge(selectedDigits, run < 300000);
     double chargeAsymm = (chargeNB - chargeB) / (chargeNB + chargeB);
-    double charge = sqrt(chargeNB * chargeB);
+    if (std::abs(chargeAsymm) > 0.5) {
+      continue;
+    }
+
+    // correct pad charge and re-cut on cluster charge asymmetry
+    auto [chargeFracNB, chargeFracB] = GetChargeFraction(selectedDigits, fitParameters[0], fitParameters[1], fitParameters[2], fitParameters[3]);
+    chargeNB /= chargeFracNB;
+    chargeB /= chargeFracB;
+    chargeAsymm = (chargeNB - chargeB) / (chargeNB + chargeB);
     if (std::abs(chargeAsymm) > 0.5) {
       continue;
     }
@@ -151,24 +168,15 @@ void K3Sparse(int run, const char* inFile = "clusters.root", const char* outFile
       continue;
     }
 
-    // cut on ADCfit
-    if (minADCFit != 0.) {
-      bool skip = false;
-      for (const auto& digit : selectedDigits) {
-        if (GetChargeIntegral(digit, {static_cast<double*>(fitParameters.GetAddress()), fitParameters.GetSize()}) < adcFitThreshold) {
-          discarded_cut_ADC++;
-          skip = true;
-          break; // stop checking further digits if one fails
-        }
-      }
-      if (skip && minADCFit > 0.) { // skip clusters with at least one ADCfit < minADCFit
-        continue;
-      }
-      if (!skip && minADCFit < 0.) { // skip clusters where all ADCfit > |minADCFit| (keep only those rejected by the positive cut)
-        continue;
-      }
+    // cut on ADCfit, using corrected charge assuming charge on both cathodes cannot be fitted together with k3
+    if (!PassChargeIntegralThreshold(selectedDigits, fitParameters[0], fitParameters[1], fitParameters[2],
+                                     fitParameters[3], chargeNB, chargeB, minADCFit)) {
+      discarded_cut_ADC++;
+      continue;
     }
 
+    double charge = sqrt(chargeNB * chargeB);
+    double chargeAsymm2 = 0.5 * std::log(chargeNB / chargeB);
     float dx_new = DistanceToClosestWire(cluster->getDEId(), fitParameters[0]); // use local X
 
     std::vector<double> parameters;
@@ -176,7 +184,7 @@ void K3Sparse(int run, const char* inFile = "clusters.root", const char* outFile
       parameters.push_back(fitParameters[i]);
     }
     parameters.push_back(charge);         // parameters[6]
-    parameters.push_back(chargeAsymm);    // parameters[7]
+    parameters.push_back(chargeAsymm2);   // parameters[7]
     parameters.push_back(dx_new);         // parameters[8]
     parameters.push_back(*pvalue);        // parameters[9]
     parameters.push_back(Track_angle);    // parameters[10]
@@ -192,6 +200,10 @@ void K3Sparse(int run, const char* inFile = "clusters.root", const char* outFile
     hk3x[iSt]->Fill(parameters[2]);
     hk3y[iSt]->Fill(parameters[3]);
   }
+
+  auto tEnd = std::chrono::high_resolution_clock::now();
+  std::chrono::duration<double> timer = tEnd - tStart;
+  cout << "\r\033[Kprocessing completed. Duration = " << timer.count() << " s" << endl;
 
   dataFileIn->Close();
 
@@ -225,9 +237,6 @@ void K3Sparse(int run, const char* inFile = "clusters.root", const char* outFile
 
   fOut.Close();
 
-  auto tEnd = std::chrono::high_resolution_clock::now();
-  std::chrono::duration<double> timer = tEnd - tStart;
-  cout << "\r\033[Kprocessing completed. Duration = " << timer.count() << " s" << endl;
   cout << "discarded clusters (cut on K3): " << discarded_cut_k3 << " / " << nClusters << endl;
-  cout << "discarded clusters (cut on ADC): " << discarded_cut_ADC << " / " << nClusters << endl;
+  cout << "discarded clusters (cut on ADCfit): " << discarded_cut_ADC << " / " << nClusters << endl;
 }

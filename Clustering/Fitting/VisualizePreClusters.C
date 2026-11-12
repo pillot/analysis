@@ -212,6 +212,12 @@ bool IsSelected(int run, const TrackParamStruct& trackParam, int trackTime, cons
     return false;
   }
 
+  // cut on digit charge
+  const double minCharge = (run < 300000) ? 0. : 14.;
+  if (!PassChargeThreshold(selectedDigits, minCharge, run < 300000)) {
+    return false;
+  }
+
   // cut on cluster charge
   auto [chargeNB, chargeB] = GetCharge(selectedDigits, run < 300000);
   // double charge = 0.5 * (chargeNB + chargeB);

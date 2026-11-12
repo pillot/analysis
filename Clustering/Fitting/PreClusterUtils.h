@@ -205,6 +205,36 @@ std::pair<double, double> GetCharge(const gsl::span<const Digit> digits, bool ru
 }
 
 //_________________________________________________________________________________________________
+bool PassChargeThreshold(const gsl::span<const Digit> digits, double threshold, bool run2 = false)
+{
+  /// if threshold > 0: return true if the charge of each digit is above threshold
+  /// if threshold < 0: return true if the charge of at least one digit is below |threshold|
+  /// if threshold = 0: return true
+
+  if (digits.empty()) {
+    LOGP(warning, "PassChargeThreshold: list of digits is empty");
+    return false;
+  }
+
+  if (threshold == 0.) {
+    return true;
+  }
+
+  bool pass = true;
+  double minCharge = std::abs(threshold);
+
+  for (const auto& digit : digits) {
+    double charge = run2 ? adcToCharge(digit.getADC()) : digit.getADC();
+    if (charge < minCharge) {
+      pass = false;
+      break;
+    }
+  }
+
+  return (threshold > 0.) ? pass : !pass;
+}
+
+//_________________________________________________________________________________________________
 std::pair<double, double> GetChargeFraction(const gsl::span<const Digit> digits, double localX, double localY,
                                             double k3x = -1., double k3y = -1.)
 {
@@ -258,6 +288,43 @@ std::pair<double, double> GetMinChargeIntegral(const gsl::span<const Digit> digi
   }
 
   return minCharge;
+}
+
+//_________________________________________________________________________________________________
+bool PassChargeIntegralThreshold(const gsl::span<const Digit> digits, double localX, double localY,
+                                 double k3x, double k3y, double chargeNB, double chargeB, double threshold)
+{
+  /// if threshold > 0: return true if the cluster charge integral seen by each digit is above threshold
+  /// if threshold < 0: return true if the cluster charge integral seen by at least one digit is below |threshold|
+  /// if threshold = 0: return true
+  /// Use a custom Mathieson functions if both k3x & k3y > 0. or the default response otherwise
+
+  if (digits.empty()) {
+    LOGP(warning, "PassChargeIntegralThreshold: list of digits is empty");
+    return false;
+  }
+
+  if (threshold == 0.) {
+    return true;
+  }
+
+  int station = (digits[0].getDetID() / 100 - 1) / 2;
+  const MathiesonIntegrator integrate = GetMathiesonIntegrator(station, k3x, k3y);
+  const auto& segmentation = o2::mch::mapping::segmentation(digits[0].getDetID());
+
+  bool pass = true;
+  double minCharge = std::abs(threshold);
+
+  for (const auto& digit : digits) {
+    auto qPad = GetChargeFraction(digit, localX, localY, integrate);
+    auto charge = qPad * (segmentation.isBendingPad(digit.getPadID()) ? chargeB : chargeNB);
+    if (charge < minCharge) {
+      pass = false;
+      break;
+    }
+  }
+
+  return (threshold > 0.) ? pass : !pass;
 }
 
 //_________________________________________________________________________________________________

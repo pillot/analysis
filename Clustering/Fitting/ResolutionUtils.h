@@ -100,7 +100,7 @@ void FillResolutionInfo(const Digit& digit, double ADC_fit, double plane,
   Double_t ADC_mes = digit.getADC();
   Double_t residuals = ADC_mes - ADC_fit;
   Double_t nSamples = digit.getNofSamples();
-  Double_t fraction = (plane > 0.) ? ADC_mes / parameters[4] : ADC_mes / parameters[5];
+  Double_t fraction = (plane > 0.) ? ADC_fit / parameters[4] : ADC_fit / parameters[5];
 
   Double_t values[10] = {
     parameters[3], // pvalue

@@ -51,7 +51,8 @@ static constexpr double pi = 3.14159265358979323846;
 
 void BuildToyMC(int run, std::string inFile, std::string mode, std::string fit,
                 std::string asymm, std::string noise, std::string threshold,
-                double k3x = -1., double k3y = -1., int try_tmc = 50)
+                double k3x = -1., double k3y = -1., int try_tmc = 50,
+                double minADC = 14.)
 {
 
   if (mode != "full" && mode != "cut") {
@@ -162,8 +163,18 @@ void BuildToyMC(int run, std::string inFile, std::string mode, std::string fit,
       continue;
     }
 
+    // check if precluster pass the fit selection if needed
+    if (mode == "cut" && !IsFittable(selectedDigits)) {
+      continue;
+    }
+
     // reject composite preclusters
     if (IsComposite(selectedDigits, true)) {
+      continue;
+    }
+
+    // cut on digit charge
+    if (!PassChargeThreshold(selectedDigits, minADC, run < 300000)) {
       continue;
     }
 
@@ -171,11 +182,6 @@ void BuildToyMC(int run, std::string inFile, std::string mode, std::string fit,
     auto [chargeNB, chargeB] = GetCharge(selectedDigits, run < 300000);
     double chargeAsymm = (chargeNB - chargeB) / (chargeNB + chargeB);
     if (std::abs(chargeAsymm) > 0.5) {
-      continue;
-    }
-
-    // check if precluster pass the fit selection if needed
-    if (mode == "cut" && !IsFittable(selectedDigits)) {
       continue;
     }
 

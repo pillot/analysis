@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <numeric>
 #include <vector>
@@ -18,6 +19,7 @@
 #include "CommonUtils/ConfigurableParam.h"
 #include "DataFormatsMCH/Cluster.h"
 #include "DataFormatsMCH/Digit.h"
+#include "Framework/Logger.h"
 #include "MCHBase/TrackBlock.h"
 
 #include "CCDBUtils.h"
@@ -33,28 +35,32 @@ using o2::mch::Digit;
 using o2::mch::TrackParamStruct;
 
 static constexpr double pi = 3.14159265358979323846;
+
+void CheckConsistency(bool useCorrectedCharge, double fitChargeNB, double fitChargeB);
+
 //_________________________________________________________________________________________________
 // require the MCH mapping to be loaded:
 // gSystem->Load("libO2MCHGeometryTransformer"),  gSystem->Load("libO2MCHMappingImpl4"), gSystem->Load("libO2MCHTracking")
 
 // Fill a THnSparse (10 axis) with the residuals and others information of the pre-cluster, to be treated later in ProjectionSparse.C
+// Can useCorrectedCharge for asymmetry and ADCFit selections in case e.g. bending and non-bending charges were not fitted separately
+// Residuals are always computed using fitted charge(s)
 void ResidualsSparse(int run, const char* inFile = "clusters.root", const char* outFile = "residuals_sparse.root",
-                     double minADCFit = 5., int minADC = 15, bool correctCharge = false)
+                     double minADC = 14., double minADCFit = 5., bool useCorrectedCharge = false)
 {
 
   // load CCDB objects
   InitFromCCDB(run, true, true, false);
 
+  if (minADC != 0.) {
+    std::cout << "-- WARNING -- : ADC selection is activated" << std::endl;
+    std::cout << "SELECTION : ADC >= " << std::abs(minADC) << std::endl;
+  }
+
   auto adcFitThreshold = std::abs(minADCFit);
   if (minADCFit != 0.) {
     std::cout << "-- WARNING -- : Fit ADC selection is activated" << std::endl;
     std::cout << "SELECTION : Fit ADC >= " << adcFitThreshold << std::endl;
-  }
-
-  auto adcThreshold = static_cast<uint32_t>(std::abs(minADC));
-  if (minADC != 0) {
-    std::cout << "-- WARNING -- : ADC selection is activated" << std::endl;
-    std::cout << "SELECTION : ADC >= " << adcThreshold << std::endl;
   }
 
   // load histograms
@@ -138,7 +144,7 @@ void ResidualsSparse(int run, const char* inFile = "clusters.root", const char* 
   int discarded_cut_ADC_fit = 0;
   while (dataReader->Next()) {
 
-    if (++iCluster % 10000 == 0) {
+    if (++iCluster % 100000 == 0) {
       std::cout << "\rprocessing cluster " << iCluster << " / " << nClusters << "..." << std::flush;
     }
     //___________________SELECTION__________________________
@@ -167,13 +173,13 @@ void ResidualsSparse(int run, const char* inFile = "clusters.root", const char* 
       continue;
     }
 
-    // reject composite preclusters
-    if (IsComposite(selectedDigits, true)) {
+    // check if precluster pass the fit selection if needed (N° pads, size, ...)
+    if (!IsFittable(selectedDigits)) {
       continue;
     }
 
-    // check if precluster pass the fit selection if needed (N° pads, size, ...)
-    if (!IsFittable(selectedDigits)) {
+    // reject composite preclusters
+    if (IsComposite(selectedDigits, true)) {
       continue;
     }
 
@@ -184,22 +190,28 @@ void ResidualsSparse(int run, const char* inFile = "clusters.root", const char* 
       continue;
     }
 
-    // correct pad charge and re-cut on cluster charge asymmetry
-    if (correctCharge) {
+    // check consistency between cluster charges used for selection and available informations from fit
+    CheckConsistency(useCorrectedCharge, fitParameters[5], fitParameters[4]);
+
+    // use fitted charge or correct pad charge and re-cut on cluster charge asymmetry
+    if (useCorrectedCharge) {
       auto [chargeFracNB, chargeFracB] = GetChargeFraction(selectedDigits, fitParameters[0], fitParameters[1], fitParameters[2], fitParameters[3]);
       chargeNB /= chargeFracNB;
       chargeB /= chargeFracB;
-      chargeAsymm = (chargeNB - chargeB) / (chargeNB + chargeB);
-      if (std::abs(chargeAsymm) > 0.5) {
-        continue;
-      }
+    } else {
+      chargeNB = fitParameters[5];
+      chargeB = fitParameters[4];
+    }
+    chargeAsymm = (chargeNB - chargeB) / (chargeNB + chargeB);
+    if (std::abs(chargeAsymm) > 0.5) {
+      continue;
     }
 
     ++nClustersSelected;
 
     // cut on K3
     if ((fitParameters[2] < 1e-5) || (fitParameters[3] < 1e-5)) {
-      discarded_cut_k3++;
+      ++discarded_cut_k3;
       continue;
     }
 
@@ -212,47 +224,38 @@ void ResidualsSparse(int run, const char* inFile = "clusters.root", const char* 
       plane.push_back(IsBending(digit) ? 1. : -1.);
     }
 
-    // cut on ADC (protection) and/or ADCfit
-    if (minADC != 0 || minADCFit != 0.) {
-      bool skip = false;
-      bool skip2 = false;
-      int iDigit = -1;
-      for (const auto& digit : selectedDigits) {
-        if (digit.getADC() < adcThreshold) {
-          discarded_cut_ADC++;
-          skip2 = true;
-          break; // stop checking further digits if one fails
-        }
-        if (adcFit[++iDigit] < adcFitThreshold) {
-          discarded_cut_ADC_fit++;
-          skip = true;
-          break; // stop checking further digits if one fails
-        }
-      }
-      if (skip2 && minADC > 0) { // skip clusters with at least one ADC < minADC
+    // cut on ADC (protection)
+    if (!PassChargeThreshold(selectedDigits, minADC, run < 300000)) {
+      ++discarded_cut_ADC;
+      continue;
+    }
+
+    // cut on ADCfit
+    if (useCorrectedCharge) {
+      if (!PassChargeIntegralThreshold(selectedDigits, fitParameters[0], fitParameters[1], fitParameters[2],
+                                       fitParameters[3], chargeNB, chargeB, minADCFit)) {
+        ++discarded_cut_ADC_fit;
         continue;
       }
-      if (!skip2 && minADC < 0) { // skip clusters where all ADC > |minADC| (keep only those rejected by the positive cut)
-        continue;
-      }
-      if (skip && minADCFit > 0.) { // skip clusters with at least one ADCfit < minADCFit
-        continue;
-      }
-      if (!skip && minADCFit < 0.) { // skip clusters where all ADCfit > |minADCFit| (keep only those rejected by the positive cut)
+    } else if (minADCFit != 0.) { // use already computed digits integrated charges with fit parameters
+      auto skip = std::any_of(adcFit.begin(), adcFit.end(), [t = adcFitThreshold](double v) { return v < t; });
+      if ((skip && minADCFit > 0.) || (!skip && minADCFit < 0.)) {
+        ++discarded_cut_ADC_fit;
         continue;
       }
     }
 
     double charge = sqrt(chargeNB * chargeB);
+    double chargeAsymm2 = 0.5 * std::log(chargeNB / chargeB);
     float dx_new = DistanceToClosestWire(cluster->getDEId(), fitParameters[0]); // use local X
 
     std::vector<double> clusterParameters;
-    clusterParameters.push_back(charge);
-    clusterParameters.push_back(chargeAsymm);
+    clusterParameters.push_back(charge);       // consistent with the charges
+    clusterParameters.push_back(chargeAsymm2); // used for precluster selections
     clusterParameters.push_back(dx_new);
     clusterParameters.push_back(*pvalue);
-    clusterParameters.push_back(chargeB);
-    clusterParameters.push_back(chargeNB);
+    clusterParameters.push_back(fitParameters[4]); // must be consistent with the
+    clusterParameters.push_back(fitParameters[5]); // charge used to compute adcFit
 
     int iSt = (cluster->getChamberId() < 4) ? cluster->getChamberId() / 2 : 2;
     int iDigit = -1;
@@ -283,16 +286,20 @@ void ResidualsSparse(int run, const char* inFile = "clusters.root", const char* 
     }
 
     // histograms that can't be in the THnSparse
-    hAsymm[2 * iSt]->Fill(chargeAsymm);
+    hAsymm[2 * iSt]->Fill(chargeAsymm); // asymmetry used in the precluster selection
     hAsymm[2 * iSt + 1]->Fill((fitParameters[5] - fitParameters[4]) / (fitParameters[4] + fitParameters[5]));
     auto [nPadsNB, nPadsB] = GetNPads(selectedDigits);
     h2chi2_ndf[iSt]->Fill((nPadsNB + nPadsB - 4), *chi2);
     hprob[iSt]->Fill(*pvalue);
   }
 
+  auto tEnd = std::chrono::high_resolution_clock::now();
+  std::chrono::duration<double> timer = tEnd - tStart;
+  cout << "\r\033[Kprocessing completed. Duration = " << timer.count() << " s" << endl;
+
   dataFileIn->Close();
 
-  std::cout << "\r\033[KCreating fit status plots ..." << std::endl;
+  std::cout << "Creating fit status plots ..." << std::endl;
   gStyle->SetOptStat(1);
   plot2D(h2chi2_ndf, "c_chi2_ndf", "chi2 vs ndf");
   plot1D(hprob, "c_prob", "p-value");
@@ -347,12 +354,38 @@ void ResidualsSparse(int run, const char* inFile = "clusters.root", const char* 
 
   fOut.Close();
 
-  auto tEnd = std::chrono::high_resolution_clock::now();
-  std::chrono::duration<double> timer = tEnd - tStart;
-  cout << "processing completed. Duration = " << timer.count() << " s" << endl;
   cout << "selected clusters: " << nClustersSelected << " / " << nClusters << endl;
   cout << "discarded clusters (cut on K3): " << discarded_cut_k3 << " / " << nClustersSelected << endl;
   cout << "discarded clusters (cut on ADC): " << discarded_cut_ADC << " / " << nClustersSelected - discarded_cut_k3 << endl;
   cout << "discarded clusters (cut on ADCfit): " << discarded_cut_ADC_fit << " / " << nClustersSelected - discarded_cut_k3 - discarded_cut_ADC << endl;
   cout << "TOTAL discarded clusters : " << discarded_cut_ADC_fit + discarded_cut_ADC + discarded_cut_k3 << " / " << nClustersSelected << endl;
+}
+
+//_________________________________________________________________________________________________
+/// check consistency between cluster charges used for selection and available informations from fit
+/// process 10 clusters to decide whether bending and non-bending charges where fitted separately or not
+void CheckConsistency(bool useCorrectedCharge, double fitChargeNB, double fitChargeB)
+{
+  static int count = 0;
+  ++count;
+
+  static bool fitAsymm = false;
+
+  if (count > 10) {
+    return;
+  } else if (count < 10) {
+    fitAsymm |= (fitChargeNB != fitChargeB);
+  } else if (fitAsymm) {
+    if (useCorrectedCharge) {
+      LOGP(warning, "!!! bending and non-bending charges are fitted separately but corrected charges are used for selection");
+    } else {
+      LOGP(info, "bending and non-bending charges are fitted separately and used for selection");
+    }
+  } else {
+    if (useCorrectedCharge) {
+      LOGP(info, "bending and non-bending charges are not fitted separately and corrected charges are used for selection");
+    } else {
+      LOGP(warning, "!!! bending and non-bending charges are not fitted separately but still used for selection");
+    }
+  }
 }
