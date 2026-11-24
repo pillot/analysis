@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <exception>
+#include <functional>
 #include <random>
 #include <string>
 #include <vector>
@@ -16,11 +18,48 @@
 using o2::mch::Digit;
 using o2::mch::Response;
 
+// parameters are (charge, nSamples, deId, isBending), used or not depending on the function
+typedef std::function<void(double&, uint32_t, int, bool)> AddNoise;
+
+// parameters are (chargeB, chargeNB)
+typedef std::function<void(double&, double&)> GenerateAsymm;
+
+// parameter is (charge)
+typedef std::function<bool(double)> IsAboveThreshold;
+
 // generate random numbers
 std::mt19937 mRandom{std::random_device{}()};
 
 //_________________________________________________________________________________________________
-void ConfiguredNoise(double& charge, int iSt, bool isBending)
+bool extractValue(const std::string& str, size_t a, size_t b, double& value)
+{
+  /// extract the value from the string at the location [a, b[
+
+  // check the location
+  if (a >= b || b > str.size()) {
+    return false;
+  }
+
+  try {
+    std::string sub = str.substr(a, b - a);
+
+    size_t idx;
+    double tmp = std::stod(sub, &idx);
+
+    // check that the full sub-string is numerical
+    if (idx != sub.size() || !std::isfinite(tmp)) {
+      return false;
+    }
+
+    value = tmp;
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
+//_________________________________________________________________________________________________
+void AddConfiguredNoise(double& charge, int iSt, bool isBending)
 {
 
   // tuning per-station and cathode
@@ -39,115 +78,150 @@ void ConfiguredNoise(double& charge, int iSt, bool isBending)
   const double sigma = a * sqrtQ + b * charge + g * charge * sqrtQ;
   charge += mNoise(mRandom) * sigma;
 }
+
 //_________________________________________________________________________________________________
-void AddNoise(double& charge, uint32_t nSamples, std::string mode, int deId, bool isBending)
+AddNoise GetAddNoiseFunc(std::string mode)
 {
-  // define station from deId
-  int iSt = (deId < 300) ? 0 : ((deId < 500) ? 1 : 2);
+  /// return the function adding the noise to the digit charge
 
+  // no noise
   if (mode == "none") {
-    return;
+    return [](double&, uint32_t, int, bool) -> void {};
   }
 
-  if (mode.rfind("predefined", 0) == 0) { // starts_with
-    ConfiguredNoise(charge, iSt, isBending);
-    return;
-  }
-
-  if (mode.rfind("MC_", 0) == 0) { // gaussian MC noise: 0.5*(sqrt(nSamples)+alpha)
-    auto salpha = mode.substr(3);
-    std::replace(salpha.begin(), salpha.end(), 'p', '.');
-    double alpha = 1.0;
-    try {
-      alpha = std::stod(salpha);
-    } catch (...) {
-      LOGP(warn, "MC_ noise: invalid alpha '{}', defaulting to 1.0", salpha);
+  // MC noise + constant : 0.5 * (sqrt(nSamples) + alpha)
+  if (mode.rfind("MC_", 0) == 0) {
+    double alpha;
+    size_t p = mode.find('_');
+    if (mode.find('_', p + 1) != std::string::npos || !extractValue(mode, p + 1, mode.size(), alpha)) {
+      LOGP(error, "GetAddNoiseFunc: failed to parse {}", mode);
+      exit(-1);
     }
-    static std::normal_distribution mNoiseMC{0., 0.5};
-    charge += mNoiseMC(mRandom) * (std::sqrt(static_cast<double>(nSamples)) + alpha);
-    return;
+    return [alpha](double& charge, uint32_t nSamples, int, bool) -> void {
+      static std::normal_distribution mNoiseMC{0., 0.5};
+      charge += mNoiseMC(mRandom) * (std::sqrt(static_cast<double>(nSamples)) + alpha);
+    };
   }
 
+  // parameterized noise : alpha * sqrt(charge) + beta * charge + gamma * charge^(3/2)
   if (mode.rfind("MULT_", 0) == 0) {
-    auto params = mode.substr(5);
-    std::replace(params.begin(), params.end(), 'p', '.');
-    size_t pos1 = params.find('_');
-    size_t pos2 = (pos1 == std::string::npos) ? std::string::npos : params.find('_', pos1 + 1);
-    if (pos1 != std::string::npos && pos2 != std::string::npos) {
-      double a = 1.0, b = 0.0, g = 0.0;
-      try {
-        a = std::stod(params.substr(0, pos1));
-        b = std::stod(params.substr(pos1 + 1, pos2 - pos1 - 1));
-        g = std::stod(params.substr(pos2 + 1));
-      } catch (...) {
-        LOGP(warn, "MULT_ noise: failed to parse parameters '{}', using defaults", params);
-      }
+    double a, b, g;
+    size_t p1 = mode.find('_');
+    size_t p2 = mode.find('_', p1 + 1);
+    size_t p3 = mode.find('_', p2 + 1);
+    if (mode.find('_', p3 + 1) != std::string::npos || !extractValue(mode, p1 + 1, p2, a) ||
+        !extractValue(mode, p2 + 1, p3, b) || !extractValue(mode, p3 + 1, mode.size(), g)) {
+      LOGP(error, "GetAddNoiseFunc: failed to parse {}", mode);
+      exit(-1);
+    }
+    return [a, b, g](double& charge, uint32_t, int, bool) -> void {
       static std::normal_distribution mNoise{0., 1.};
       const double sqrtQ = std::sqrt(charge);
       const double sigma = a * sqrtQ + b * charge + g * charge * sqrtQ;
       charge += mNoise(mRandom) * sigma;
-    }
-    return;
+    };
   }
 
-  LOGP(error, "unknown noise mode '{}'", mode);
+  // tuned noise
+  if (mode == "predefined") {
+    return [](double& charge, uint32_t, int deId, bool isBending) -> void {
+      int iSt = (deId < 300) ? 0 : ((deId < 500) ? 1 : 2);
+      AddConfiguredNoise(charge, iSt, isBending);
+    };
+  }
+
+  LOGP(error, "GetAddNoiseFunc: unknown mode {}. Must be 'none', 'MC_X', 'MULT_X_Y_Z' or 'predefined'", mode);
+  exit(-1);
 }
 
 //_________________________________________________________________________________________________
-void GenerateAsymm(double& chargeB, double& chargeNB, std::string mode)
+GenerateAsymm GetGenerateAsymmFunc(std::string mode)
 {
-  double charge = std::sqrt(chargeB * chargeNB);
+  /// return the function that generate cluster charge asymmetry
 
+  // no asymmetry
   if (mode == "none") {
-
-    chargeB = charge;
-    chargeNB = charge;
-
-  } else if (mode.starts_with("gaus_")) {
-
-    mode.erase(0, 5);
-    std::replace(mode.begin(), mode.end(), 'p', '.');
-    auto gamma = std::stod(mode);
-
-    static std::normal_distribution mAsym{0., 0.055};
-    double Y = gamma * mAsym(mRandom);
-    chargeB = charge * exp(Y);
-    chargeNB = charge * exp(-Y);
-
-  } else if (mode == "tripleGaus") {
-    // to be done
+    return [](double& chargeB, double& chargeNB) -> void {
+      double charge = std::sqrt(chargeB * chargeNB);
+      chargeB = charge;
+      chargeNB = charge;
+    };
   }
+
+  // input asymmetry
+  if (mode == "copy") {
+    return [](double&, double&) -> void {};
+  }
+
+  // MC asymmetry * constant
+  if (mode.starts_with("gaus_")) {
+    double gamma;
+    size_t p = mode.find('_');
+    if (mode.find('_', p + 1) != std::string::npos || !extractValue(mode, p + 1, mode.size(), gamma)) {
+      LOGP(error, "GetGenerateAsymmFunc: failed to parse {}", mode);
+      exit(-1);
+    }
+    return [gamma](double& chargeB, double& chargeNB) -> void {
+      static std::normal_distribution mAsym{0., 0.055};
+      double chargeCorr = std::exp(gamma * mAsym(mRandom));
+      double charge = std::sqrt(chargeB * chargeNB);
+      chargeB = charge * chargeCorr;
+      chargeNB = charge / chargeCorr;
+    };
+  }
+
+  // triple gaussian asymmetry
+  if (mode == "tripleGaus") {
+    LOGP(error, "GetGenerateAsymmFunc: mode {} not implemented yet", mode);
+    exit(-1);
+  }
+
+  LOGP(error, "GetGenerateAsymmFunc: unknown mode {}. Must be 'none', 'copy', 'gaus_X' or 'tripleGaus'", mode);
+  exit(-1);
 }
 
 //_________________________________________________________________________________________________
-bool IsAboveThreshold(double charge, std::string mode)
+IsAboveThreshold GetIsAboveThresholdFunc(std::string mode)
 {
-  if (mode == "gaus") {
+  /// return the function that select digit charges above threshold
 
-    static std::normal_distribution mThreshold{22.2, 2.8};
-    return charge > mThreshold(mRandom);
-
-  } else if (mode == "uniform") {
-
-    return charge > 22.2;
+  // no threshold (just > 0)
+  if (mode == "none") {
+    return [](double charge) -> bool {
+      return charge > 0.;
+    };
   }
 
-  return charge > 0.;
+  // gaussian MC threshold
+  if (mode == "gaus") {
+    return [](double charge) -> bool {
+      static std::normal_distribution mThreshold{22.2, 2.8};
+      return charge > mThreshold(mRandom);
+    };
+  }
+
+  // constant MC threshold
+  if (mode == "const") {
+    return [](double charge) -> bool {
+      return charge > 22.2;
+    };
+  }
+
+  LOGP(error, "GetIsAboveThresholdFunc: unknown mode {}. Must be 'none', 'gaus' or 'const'", mode);
+  exit(-1);
 }
 
 //_________________________________________________________________________________________________
 void TMC(std::vector<Digit>& digits, int32_t time, int deId, std::array<double, 6> param,
-         std::string asymm, std::string noise, std::string threshold)
+         GenerateAsymm generateAsymm, AddNoise addNoise, IsAboveThreshold isAboveThreshold)
 {
   static const Response response[] = {{o2::mch::Station::Type1}, {o2::mch::Station::Type2345}};
   const auto& mathieson = GetMathieson((deId / 100 - 1) / 2, sqrt(param[2]), sqrt(param[3]));
   const auto& mSegmentation = o2::mch::mapping::segmentation(deId);
   int iSt = (deId < 300) ? 0 : 1;
 
-  // generate charge asymmetry if needed
-  if (asymm != "copy") {
-    GenerateAsymm(param[4], param[5], asymm);
-  }
+  // generate cluster charge asymmetry
+  generateAsymm(param[4], param[5]);
 
   // borders of charge integration area
   auto dxy = response[iSt].getSigmaIntegration() * response[iSt].getChargeSpread();
@@ -165,10 +239,8 @@ void TMC(std::vector<Digit>& digits, int32_t time, int deId, std::array<double, 
     if (response[iSt].isAboveThreshold(q)) {
       q *= mSegmentation.isBendingPad(padid) ? param[4] : param[5];
       auto nSamples = response[iSt].nSamples(q);
-      if (noise != "none") {
-        AddNoise(q, nSamples, noise, deId, mSegmentation.isBendingPad(padid));
-      }
-      if (IsAboveThreshold(q, threshold)) {
+      addNoise(q, nSamples, deId, mSegmentation.isBendingPad(padid));
+      if (isAboveThreshold(q)) {
         digits.emplace_back(deId, padid, std::round(q), time - 2, std::min(nSamples, 0x3FFU), false);
       }
     }

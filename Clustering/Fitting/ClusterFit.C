@@ -39,16 +39,14 @@ void ClusterFit(int run, bool fitAsymm = true, std::string errorMode = "MLS", do
 {
   /// fit the digits attached to the selected clusters with Mathieson functions
   /// fitAsymm = true --> fit bending and non-bending cluster charge separately
-  /// errorMode = "LS", "MLS", "MC", "MULT_XpX_XpX_XpX" or "const", combined with errorAlpha (see FitUtils.h)
-  /// MULT_XpX_XpX_XpX uses sigma = a*sqrt(Q) + b*Q + g*Q*sqrt(Q), matching the TMC noise model syntax
+  /// errorMode = "LS", "MLS", "MC", "MULT_X_Y_Z" or "const", combined with errorAlpha (see FitUtils.h)
+  /// MULT_X_Y_Z uses sigma = X*sqrt(Q) + Y*Q + Z*Q*sqrt(Q), matching the TMC noise model syntax
   /// select preclusters with all digit ADC values from the fit > minADCFit (or reject them if minADCFit < 0)
   /// store the new clusters together with the corresponding input data in outFile
   /// require the MCH mapping to be loaded: gSystem->Load("libO2MCHGeometryTransformer"),  gSystem->Load("libO2MCHMappingImpl4"), gSystem->Load("libO2MCHTracking")
 
-  if (errorMode != "LS" && errorMode != "MLS" && errorMode != "MC" && !errorMode.starts_with("MULT_") && errorMode != "const") {
-    LOGP(error, "unknown error mode. Must be \"LS\", \"MLS\", \"MC\", \"MULT_XpX_XpX_XpX\" or \"const\"");
-    exit(-1);
-  }
+  // get error function for chi2 calculation
+  auto error = GetErrorFunc(errorMode, errorAlpha);
 
   // load CCDB objects
   InitFromCCDB(run, true, true, false);
@@ -156,7 +154,7 @@ void ClusterFit(int run, bool fitAsymm = true, std::string errorMode = "MLS", do
     }
 
     // do the fit
-    auto result = Fit(selectedDigits, param, fix, fitAsymm, errorMode, errorAlpha);
+    auto result = Fit(selectedDigits, param, fix, fitAsymm, error);
     if (result.Status() != 0) {
       continue;
     }

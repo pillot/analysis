@@ -34,14 +34,26 @@ static constexpr double pi = 3.14159265358979323846;
 //_________________________________________________________________________________________________
 // run : run number
 // inFile : root data file
-// mode : "full" = use all clusters and do toyMC ; "cut" = use clusters that passed the selection and do toyMC
-// fit : "none" = use cluster parameters from data ; "fit" = use clusters parameters from fit
-
-// in XpX, p mean point (e.g. 2p34 == 2.34 , 0p4 == 0.4), useful for writting file name
-
-// asymm : "none" = no asymmetry ; "copy" = copy the asymmetry from the data or from the fit; "gaus_XpX" = default asymm function in MC * XpX; "tripleGaus" = triple gaussians
-// noise : "none" = no noise ; "MC_XpX" = gaussian noise with sigma = 0.5 * (sqrt(nSamples) + XpX) ; "MULT_XpX_XpX_XpX" = gaussian noise with sigma = XpX * sqrt(ADC) + XpX * ADC + XpX * sqrt(ADC) * ADC ; "predefined" = tuning per-station and cathode
-// threshold : "none" = no threshold ; "gaus" = gaussian threshold ; "uniform" = static threshold
+// mode :
+//      "full" = use all clusters and do toyMC
+//      "cut" = use clusters that passed the selection and do toyMC
+// fit :
+//      "none" = use original cluster position and corrected charges
+//      "fit" = use clusters position and charges from fit
+// asymm :
+//      "none" = no asymmetry
+//      "copy" = copy the asymmetry from the data or from the fit
+//      "gaus_X" = default asymm function in MC * X
+//      "tripleGaus" = triple gaussians
+// noise :
+//      "none" = no noise ;
+//      "MC_X" = gaussian noise with sigma = 0.5 * (sqrt(nSamples) + X)
+//      "MULT_X_Y_Z" = gaussian noise with sigma = X * sqrt(ADC) + Y * ADC + Z * sqrt(ADC) * ADC
+//      "predefined" = tuning per-station and cathode
+// threshold :
+//      "none" = no threshold
+//      "gaus" = gaussian threshold
+//      "const" = constant threshold
 // k3x and k3y : change K3 values if positive (superseed other settings)
 // try_tmc : redo ToyMC if the cluster isnt in the correct subspace (default = 50)
 //_________________________________________________________________________________________________
@@ -70,20 +82,9 @@ void BuildToyMC(int run, std::string inFile, std::string mode, std::string fit,
     exit(-1);
   }
 
-  if (asymm != "none" && asymm != "copy" && !asymm.starts_with("gaus_") && asymm != "tripleGaus") {
-    LOGP(error, "unknown asymmetry mode. Must be \"none\", \"copy\", \"gaus_XpX\" or \"tripleGaus\"");
-    exit(-1);
-  }
-
-  if (noise != "none" && !noise.starts_with("MC_") && !noise.starts_with("MULT_") && noise != "predefined") {
-    LOGP(error, "unknown noise mode. Must be \"none\", \"MC_XpX\", \"MULT_XpX_XpX_XpX\" or \"predefined\"");
-    exit(-1);
-  }
-
-  if (threshold != "none" && threshold != "gaus" && threshold != "uniform") {
-    LOGP(error, "unknown threshold mode. Must be \"none\", \"gaus\" or \"uniform\"");
-    exit(-1);
-  }
+  auto generateAsymm = GetGenerateAsymmFunc(asymm);
+  auto addNoise = GetAddNoiseFunc(noise);
+  auto isAboveThreshold = GetIsAboveThresholdFunc(threshold);
 
   // load CCDB objects
   InitFromCCDB(run, true, true, false);
@@ -234,7 +235,7 @@ void BuildToyMC(int run, std::string inFile, std::string mode, std::string fit,
     if (mode == "full") {
 
       edigits.clear();
-      TMC(edigits, *trackTime, cluster->getDEId(), parameters, asymm, noise, threshold);
+      TMC(edigits, *trackTime, cluster->getDEId(), parameters, generateAsymm, addNoise, isAboveThreshold);
       if (edigits.empty() || IsMonoCathode(edigits)) {
         ++discarded;
         continue;
@@ -244,7 +245,7 @@ void BuildToyMC(int run, std::string inFile, std::string mode, std::string fit,
       int tries = 0;
       do {
         edigits.clear();
-        TMC(edigits, *trackTime, cluster->getDEId(), parameters, asymm, noise, threshold);
+        TMC(edigits, *trackTime, cluster->getDEId(), parameters, generateAsymm, addNoise, isAboveThreshold);
         ++tries;
       } while (!IsFittable(edigits) && tries < try_tmc);
       if (!IsFittable(edigits)) {

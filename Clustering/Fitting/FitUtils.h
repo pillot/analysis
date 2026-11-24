@@ -1,6 +1,7 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <exception>
 #include <functional>
 #include <string>
 #include <tuple>
@@ -15,9 +16,42 @@
 
 using o2::mch::Digit;
 
+// parameters are (adc, sample, adcFit), used or not depending on the function
+typedef std::function<double(double, double, double)> ErrorFunc;
+
+//_________________________________________________________________________________________________
+bool extractValue(const std::string& str, size_t a, size_t b, double& value)
+{
+  /// extract the value from the string at the location [a, b[
+
+  // check the location
+  if (a >= b || b > str.size()) {
+    return false;
+  }
+
+  try {
+    std::string sub = str.substr(a, b - a);
+
+    size_t idx;
+    double tmp = std::stod(sub, &idx);
+
+    // check that the full sub-string is numerical
+    if (idx != sub.size() || !std::isfinite(tmp)) {
+      return false;
+    }
+
+    value = tmp;
+    return true;
+  } catch (const std::exception&) {
+    return false;
+  }
+}
+
 //_________________________________________________________________________________________________
 std::function<double(double, double, double)> MathiesonIntegrate(bool fixK3, double k3 = 0.3)
 {
+  /// return a 1D mathieson integrator function with a fixed or variable k3
+
   auto init = [](double k3) -> std::tuple<double, double, double> {
     double sqrtK3 = std::sqrt(k3);
     double k2 = (TMath::Pi() / 2.) * (1. - 0.5 * sqrtK3);
@@ -45,48 +79,62 @@ std::function<double(double, double, double)> MathiesonIntegrate(bool fixK3, dou
 }
 
 //_________________________________________________________________________________________________
-std::function<double(double, double, double)> Error(std::string mode, double alpha)
+ErrorFunc GetErrorFunc(std::string mode, double alpha)
 {
+  /// return the error function for chi2 calculation
+
+  // proportional to standard error from expectation
   if (mode == "LS") {
     return [alpha](double, double, double adcFit) -> double {
       return alpha * std::sqrt(adcFit);
     };
-  } else if (mode == "MLS") {
+  }
+
+  // proportional to standard error (same as clustering if alpha = 1)
+  if (mode == "MLS") {
     return [alpha](double adc, double, double) -> double {
       return alpha * std::sqrt(adc);
     };
-  } else if (mode == "MC") {
+  }
+
+  // MC noise + constant
+  if (mode == "MC") {
     return [alpha](double, double sample, double) -> double {
       return 0.5 * (std::sqrt(sample) + alpha);
     };
-  } else if (mode.starts_with("MULT_")) {
-    auto params = mode.substr(5);
-    std::replace(params.begin(), params.end(), 'p', '.');
-    double a = 1.0, b = 0., g = 0.;
-    size_t pos1 = params.find('_');
-    size_t pos2 = (pos1 == std::string::npos) ? std::string::npos : params.find('_', pos1 + 1);
-    if (pos1 != std::string::npos && pos2 != std::string::npos) {
-      try {
-        a = std::stod(params.substr(0, pos1));
-        b = std::stod(params.substr(pos1 + 1, pos2 - pos1 - 1));
-        g = std::stod(params.substr(pos2 + 1));
-      } catch (...) {
-      }
+  }
+
+  // parameterized
+  if (mode.starts_with("MULT_")) {
+    double a, b, g;
+    size_t p1 = mode.find('_');
+    size_t p2 = mode.find('_', p1 + 1);
+    size_t p3 = mode.find('_', p2 + 1);
+    if (mode.find('_', p3 + 1) != std::string::npos || !extractValue(mode, p1 + 1, p2, a) ||
+        !extractValue(mode, p2 + 1, p3, b) || !extractValue(mode, p3 + 1, mode.size(), g)) {
+      LOGP(error, "Error: failed to parse {}", mode);
+      exit(-1);
     }
     return [a, b, g](double adc, double, double) -> double {
       const double sqrtQ = std::sqrt(adc);
       return a * sqrtQ + b * adc + g * adc * sqrtQ;
     };
-  } else {
+  }
+
+  // constant
+  if (mode == "const") {
     return [alpha](double, double, double) -> double {
       return alpha;
     };
   }
+
+  LOGP(error, "GetErrorFunc: unknown mode {}. Must be 'LS', 'MLS', 'MC', 'MULT_X_Y_Z' or 'const'", mode);
+  exit(-1);
 }
 
 //_________________________________________________________________________________________________
 ROOT::Fit::FitResult Fit(const std::vector<Digit>& digits, const std::array<double, 6> param,
-                         const std::array<int, 6> fix, bool fitAsymm, std::string errorMode, double alpha = 0.)
+                         const std::array<int, 6> fix, bool fitAsymm, ErrorFunc error)
 {
   const auto& segmentation = o2::mch::mapping::segmentation(digits[0].getDetID());
   double pitch = (digits[0].getDetID() < 300) ? 0.21 : 0.25; // set pitch value
@@ -112,9 +160,6 @@ ROOT::Fit::FitResult Fit(const std::vector<Digit>& digits, const std::array<doub
     nParam = 5;
     param0[4] = std::sqrt(param[4] * param[5]);
   }
-
-  // error function for chi2 calculation
-  auto error = Error(errorMode, alpha);
 
   // mathieson functions for chi2 calculation
   auto mathiesonIntegrateX = MathiesonIntegrate(fix[2] == 1, param0[2]);
