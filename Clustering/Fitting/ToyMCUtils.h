@@ -5,6 +5,7 @@
 #include <functional>
 #include <random>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "DataFormatsMCH/Digit.h"
@@ -56,6 +57,33 @@ bool extractValue(const std::string& str, size_t a, size_t b, double& value)
   } catch (const std::exception&) {
     return false;
   }
+}
+
+//_________________________________________________________________________________________________
+std::pair<double, double> GetK3xK3y(std::string k3xy, bool genMode)
+{
+  /// return k3x and k3y values if provided, or (-1, -1) otherwise
+
+  // will use predefined or fit values
+  if ((genMode && k3xy == "predefined") || k3xy == "fit") {
+    return std::make_pair(-1., -1.);
+  }
+
+  // extract provided values
+  double k3x, k3y;
+  size_t p = k3xy.find('_');
+  if (p == std::string::npos || k3xy.find('_', p + 1) != std::string::npos ||
+      !extractValue(k3xy, 0, p, k3x) || !extractValue(k3xy, p + 1, k3xy.size(), k3y)) {
+    LOGP(error, "GetK3xy: unknown {} mode {}. Must be 'X_Y'{} or 'fit'",
+         genMode ? "gen" : "select", k3xy, genMode ? ", 'predefined'" : "");
+    exit(-1);
+  }
+  if (genMode && (k3x < 1.e-5 || k3y < 1.e-5)) {
+    LOGP(error, "GetK3xy: invalid gen k3 value(s) ({}, {})", k3x, k3y);
+    exit(-1);
+  }
+
+  return std::make_pair(k3x, k3y);
 }
 
 //_________________________________________________________________________________________________
@@ -192,11 +220,11 @@ IsAboveThreshold GetIsAboveThresholdFunc(std::string mode)
     };
   }
 
-  // gaussian MC threshold
+  // gaussian MC threshold + cutoff at 14
   if (mode == "gaus") {
     return [](double charge) -> bool {
       static std::normal_distribution mThreshold{22.2, 2.8};
-      return charge > mThreshold(mRandom);
+      return charge > 14. && charge > mThreshold(mRandom);
     };
   }
 

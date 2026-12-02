@@ -32,56 +32,95 @@ using o2::mch::TrackParamStruct;
 static constexpr double pi = 3.14159265358979323846;
 
 //_________________________________________________________________________________________________
-// run : run number
-// inFile : root data file
-// mode :
-//      "full" = use all clusters and do toyMC
-//      "cut" = use clusters that passed the selection and do toyMC
-// fit :
-//      "none" = use original cluster position and corrected charges
-//      "fit" = use clusters position and charges from fit
-// asymm :
+// run: run number
+//
+// inFile: root data file
+//
+// mode:
+//      "single" = run the toy MC once per selected precluster and reject only empty or mono-cathod simulated ones
+//      "retry" = run the toy MC until the simulated precluster passes the same selections as the input precluster
+//                (except the ones requiring a refit) or the maximum number of retries (maxTrials) is reached
+//
+// selectFittable: select fittable preclusters (must be enabled if any fit parameter is used, for consistency)
+//
+// selectCharge (used for precluster selection):
+//      "corrected" = use corrected precluster bending and non-bending charges
+//      "fit" = use cluster bending and non-bending charges from fit
+//
+// selectK3xy (used for precluster selection):
+//      "X_Y" = use k3x = X and k3y = Y values
+//      "fit" = use k3x and k3y from fit
+//
+// pos (used for precluster selection and generation):
+//      "original" = use original cluster position
+//      "fit" = use cluster position from fit
+//
+// genCharge (used for precluster generation):
+//      "corrected" = use corrected precluster bending and non-bending charges
+//      "fit" = use cluster bending and non-bending charges from fit
+//
+// genK3xy (used for precluster generation):
+//      "X_Y" = use k3x = X and k3y = Y values
+//      "predefined" = use predefined k3x and k3y values
+//      "fit" = use k3x and k3y from fit
+//
+// asymm:
 //      "none" = no asymmetry
 //      "copy" = copy the asymmetry from the data or from the fit
 //      "gaus_X" = default asymm function in MC * X
 //      "tripleGaus" = triple gaussians
-// noise :
-//      "none" = no noise ;
+//
+// noise:
+//      "none" = no noise
 //      "MC_X" = gaussian noise with sigma = 0.5 * (sqrt(nSamples) + X)
 //      "MULT_X_Y_Z" = gaussian noise with sigma = X * sqrt(ADC) + Y * ADC + Z * sqrt(ADC) * ADC
 //      "predefined" = tuning per-station and cathode
-// threshold :
+//
+// threshold:
 //      "none" = no threshold
 //      "gaus" = gaussian threshold
 //      "const" = constant threshold
-// k3x and k3y : change K3 values if positive (superseed other settings)
-// try_tmc : redo ToyMC if the cluster isnt in the correct subspace (default = 50)
+//
+// maxTrials: number of times the toy MC is retried before the precluster is dropped
 //_________________________________________________________________________________________________
-
-/// store the new clusters together with the corresponding input data in outFile
-/// require the MCH mapping to be loaded: gSystem->Load("libO2MCHGeometryTransformer"),  gSystem->Load("libO2MCHMappingImpl4"), gSystem->Load("libO2MCHTracking")
-
-void BuildToyMC(int run, std::string inFile, std::string mode, std::string fit,
+/// store the new clusters together with the corresponding input data in the ouput file
+/// require the MCH mapping to be loaded: gSystem->Load("libO2MCHMappingImpl4")
+//_________________________________________________________________________________________________
+void BuildToyMC(int run, std::string inFile, std::string mode,
+                bool selectFittable, std::string selectCharge, std::string selectK3xy,
+                std::string pos, std::string genCharge, std::string genK3xy,
                 std::string asymm, std::string noise, std::string threshold,
-                double k3x = -1., double k3y = -1., int try_tmc = 50,
-                double minADC = 14.)
+                uint32_t maxTrials = 50, double minADC = 14., double minADCFit = 5.)
 {
 
-  if (mode != "full" && mode != "cut") {
-    LOGP(error, "unknown simulation mode. Must be \"full\" or \"cut\"");
+  if (mode != "single" && mode != "retry") {
+    LOGP(error, "unknown simulation mode {}. Must be 'single' or 'retry'", mode);
     exit(-1);
   }
 
-  if (fit != "none" && fit != "fit") {
-    LOGP(error, "unknown fit mode. Must be \"none\" or \"fit\"");
+  auto useFitParam = pos == "fit" || selectCharge == "fit" || genCharge == "fit" || selectK3xy == "fit" || genK3xy == "fit";
+  if (!selectFittable && useFitParam) {
+    LOGP(error, "selection of fittable preclusters must be activated when fit parameters are used");
     exit(-1);
   }
 
-  if (mode == "full" && fit == "fit") {
-    LOGP(error, "fit mode incompatible with simulation mode \"full\"");
+  if (pos != "original" && pos != "fit") {
+    LOGP(error, "unknown pos mode {}. Must be 'original' or 'fit'", pos);
     exit(-1);
   }
 
+  if (selectCharge != "corrected" && selectCharge != "fit") {
+    LOGP(error, "unknown selectCharge mode {}. Must be 'corrected' or 'fit'", selectCharge);
+    exit(-1);
+  }
+
+  if (genCharge != "corrected" && genCharge != "fit") {
+    LOGP(error, "unknown genCharge mode {}. Must be 'corrected' or 'fit'", genCharge);
+    exit(-1);
+  }
+
+  auto [selectK3x, selectK3y] = GetK3xK3y(selectK3xy, false);
+  auto [genK3x, genK3y] = GetK3xK3y(genK3xy, true);
   auto generateAsymm = GetGenerateAsymmFunc(asymm);
   auto addNoise = GetAddNoiseFunc(noise);
   auto isAboveThreshold = GetIsAboveThresholdFunc(threshold);
@@ -96,7 +135,7 @@ void BuildToyMC(int run, std::string inFile, std::string mode, std::string fit,
   TTreeReaderValue<Cluster> cluster(*dataReader, "clusters");
   TTreeReaderValue<std::vector<Digit>> digits(*dataReader, "digits");
   std::unique_ptr<TTreeReaderArray<double>> fitParameters{};
-  if (fit == "fit") {
+  if (useFitParam) {
     if (!dataReader->GetTree()->FindBranch("fitParameters")) {
       LOGP(error, "unable to load branch \"fitParameters\" from {}", inFile);
       exit(-1);
@@ -105,11 +144,14 @@ void BuildToyMC(int run, std::string inFile, std::string mode, std::string fit,
   }
 
   // Create the output directory if it doesn't exist
-  std::string outDir = "production/tmc";
+  std::string outDir = "production/tmc/";
+  outDir += inFile.substr(0, inFile.size() - 5);
   gSystem->mkdir(outDir.c_str(), true);
 
   // setup the output
-  auto outFile = fmt::format("production/tmc/tmc_{}_{}_{}_{}_{}_{}_{}_{}.root", run, k3x, k3y, mode, fit, asymm, noise, threshold);
+  auto outFile = fmt::format("{}/tmc_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}.root",
+                             outDir, run, mode, selectFittable, selectCharge, selectK3xy, pos,
+                             genCharge, genK3xy, asymm, noise, threshold, maxTrials, minADC, minADCFit);
   TFile dataFileOut(outFile.c_str(), "recreate");
   TTree* dataTreeOut = new TTree("data", "tree tmc data");
   TrackParamStruct etrackParam;
@@ -126,8 +168,9 @@ void BuildToyMC(int run, std::string inFile, std::string mode, std::string fit,
   int nClusters = dataReader->GetEntries(false);
   int iCluster = 0;
   int selected = 0;
+  int discardedGenK3 = 0;
   int discarded = 0;
-  int totalTries = 0;
+  int totalTrials = 0;
   int retriedClusters = 0;
   auto tStart = std::chrono::high_resolution_clock::now();
 
@@ -165,7 +208,7 @@ void BuildToyMC(int run, std::string inFile, std::string mode, std::string fit,
     }
 
     // check if precluster pass the fit selection if needed
-    if (mode == "cut" && !IsFittable(selectedDigits)) {
+    if (selectFittable && !IsFittable(selectedDigits)) {
       continue;
     }
 
@@ -186,30 +229,63 @@ void BuildToyMC(int run, std::string inFile, std::string mode, std::string fit,
       continue;
     }
 
+    // get the cluster position used for selection and generation
+    double x, y;
+    if (pos == "original") {
+      auto local = GlobalToLocal(cluster->getDEId(), cluster->x, cluster->y, cluster->z, run < 300000);
+      x = local.x();
+      y = local.y();
+    } else {
+      x = (*fitParameters)[0];
+      y = (*fitParameters)[1];
+    }
+
+    // get k3x and k3y used for selection and check their validity
+    if (selectK3xy == "fit") {
+      selectK3x = (*fitParameters)[2];
+      selectK3y = (*fitParameters)[3];
+      if (selectK3x < 1.e-5 || selectK3y < 1.e-5) {
+        continue;
+      }
+    }
+
+    // cut on cluster charge asymmetry using fitted charge or correct pad charge
+    double selectChargeNB, selectChargeB;
+    if (selectCharge == "corrected") {
+      auto [chargeFracNB, chargeFracB] = GetChargeFraction(selectedDigits, x, y, selectK3x, selectK3y);
+      selectChargeNB = chargeNB / chargeFracNB;
+      selectChargeB = chargeB / chargeFracB;
+    } else {
+      selectChargeNB = (*fitParameters)[5];
+      selectChargeB = (*fitParameters)[4];
+    }
+    chargeAsymm = (selectChargeNB - selectChargeB) / (selectChargeNB + selectChargeB);
+    if (std::abs(chargeAsymm) > 0.5) {
+      continue;
+    }
+
+    // cut on the smallest digit charge from the theoretical Mathieson distribution
+    if (!PassChargeIntegralThreshold(selectedDigits, x, y, selectK3x, selectK3y,
+                                     selectChargeNB, selectChargeB, minADCFit)) {
+      continue;
+    }
+
     ++selected;
 
     //___________________INIT PARAMETERS___________________________
-    if (fit == "fit") {
-      for (int i = 0; i < 6; ++i) {
-        parameters[i] = (*fitParameters)[i];
+    // initialize cluster position
+    parameters[0] = x;
+    parameters[1] = y;
+
+    // initialize k3x and k3y
+    if (genK3xy == "fit") {
+      parameters[2] = (*fitParameters)[2];
+      parameters[3] = (*fitParameters)[3];
+      if (parameters[2] < 1.e-5 || parameters[3] < 1.e-5) {
+        ++discardedGenK3;
+        continue;
       }
-    } else {
-      auto local = GlobalToLocal(cluster->getDEId(), cluster->x, cluster->y, cluster->z, run < 300000);
-      // add charge fraction correction if no use of fit
-      auto [chargeFracNB, chargeFracB] = GetChargeFraction(selectedDigits, local.x(), local.y());
-      chargeNB /= chargeFracNB;
-      chargeB /= chargeFracB;
-
-      parameters[0] = local.x(); // X
-      parameters[1] = local.y(); // Y
-      parameters[2] = 0.3;       // K3X
-      parameters[3] = 0.3;       // K3Y
-      parameters[4] = chargeB;   // Qb_tot
-      parameters[5] = chargeNB;  // Qnb_tot
-    }
-
-    // set K3X and K3Y for the predefined noise since the study was done with these values
-    if (noise == "predefined") {
+    } else if (genK3xy == "predefined") {
       int iSt = (cluster->getChamberId() < 4) ? cluster->getChamberId() / 2 : 2;
       if (iSt == 0) {
         parameters[2] = 0.3;
@@ -221,39 +297,58 @@ void BuildToyMC(int run, std::string inFile, std::string mode, std::string fit,
         parameters[2] = 0.35;
         parameters[3] = 0.33;
       }
+    } else {
+      parameters[2] = genK3x;
+      parameters[3] = genK3y;
     }
 
-    // set K3X and K3Y to requested values (superseed other settings)
-    if (k3x > 0.) {
-      parameters[2] = k3x;
-    }
-    if (k3y > 0.) {
-      parameters[3] = k3y;
+    // initialize bending and non-bending charges
+    if (genCharge == "corrected") {
+      auto [chargeFracNB, chargeFracB] = GetChargeFraction(selectedDigits, x, y, parameters[2], parameters[3]);
+      parameters[5] = chargeNB / chargeFracNB;
+      parameters[4] = chargeB / chargeFracB;
+    } else {
+      parameters[5] = (*fitParameters)[5];
+      parameters[4] = (*fitParameters)[4];
     }
 
     //___________________RUN MC___________________________
-    if (mode == "full") {
+    if (mode == "single") {
 
       edigits.clear();
       TMC(edigits, *trackTime, cluster->getDEId(), parameters, generateAsymm, addNoise, isAboveThreshold);
+
       if (edigits.empty() || IsMonoCathode(edigits)) {
         ++discarded;
         continue;
       }
+
     } else {
 
-      int tries = 0;
-      do {
+      uint32_t failedTrials = 0;
+      while (failedTrials < maxTrials) {
         edigits.clear();
         TMC(edigits, *trackTime, cluster->getDEId(), parameters, generateAsymm, addNoise, isAboveThreshold);
-        ++tries;
-      } while (!IsFittable(edigits) && tries < try_tmc);
-      if (!IsFittable(edigits)) {
+
+        if (!edigits.empty() && !IsMonoCathode(edigits) && (!selectFittable || IsFittable(edigits)) &&
+            !IsComposite(edigits, true) && PassChargeThreshold(edigits, minADC, run < 300000)) {
+          auto [echargeNB, echargeB] = GetCharge(edigits, run < 300000);
+          double echargeAsymm = (echargeNB - echargeB) / (echargeNB + echargeB);
+          if (std::abs(echargeAsymm) <= 0.5) {
+            break;
+          }
+        }
+
+        ++failedTrials;
+      }
+
+      if (failedTrials == maxTrials) {
         ++discarded;
         continue;
       }
-      totalTries += tries;
-      if (tries > 1) {
+
+      totalTrials += failedTrials + 1;
+      if (failedTrials > 0) {
         ++retriedClusters;
       }
     }
@@ -270,12 +365,13 @@ void BuildToyMC(int run, std::string inFile, std::string mode, std::string fit,
   std::chrono::duration<double> timer = tEnd - tStart;
   cout << "\r\033[Kprocessing completed. Duration = " << timer.count() << " s" << endl;
   cout << "selected clusters = " << selected << " / " << nClusters << endl;
-  cout << "discarded clusters : " << discarded << " / " << selected << endl;
-  if (mode == "cut") {
-    int accepted = selected - discarded;
+  cout << "discarded gen K3 : " << discardedGenK3 << " / " << selected << endl;
+  cout << "discarded clusters : " << discarded << " / " << (selected - discardedGenK3) << endl;
+  if (mode == "retry") {
+    int accepted = selected - discardedGenK3 - discarded;
     cout << "clusters needing at least 1 retry : " << retriedClusters << " / " << accepted
          << fmt::format(" ({:.1f}%)", 100. * retriedClusters / accepted) << endl;
-    cout << fmt::format("average TMC attempts per accepted cluster : {:.2f}", static_cast<double>(totalTries) / accepted) << endl;
+    cout << fmt::format("average TMC attempts per accepted cluster : {:.2f}", static_cast<double>(totalTrials) / accepted) << endl;
   }
   dataFileOut.Write("", TObject::kOverwrite);
   dataFileOut.Close();
