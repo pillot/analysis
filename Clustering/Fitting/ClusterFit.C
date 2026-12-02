@@ -148,7 +148,7 @@ void ClusterFit(int run, bool fitAsymm = true, std::string errorMode = "MLS", do
     std::array<double, 6> param = {local.x(), local.y(), k3x, k3y, chargeB, chargeNB};
     // init with corrected charge if requested
     if (correctCharge) {
-      auto [chargeFracNB, chargeFracB] = GetChargeFraction(selectedDigits, local.x(), local.y());
+      auto [chargeFracNB, chargeFracB] = GetChargeFraction(selectedDigits, local.x(), local.y(), k3x, k3y);
       param[4] /= chargeFracB;
       param[5] /= chargeFracNB;
     }
@@ -173,7 +173,8 @@ void ClusterFit(int run, bool fitAsymm = true, std::string errorMode = "MLS", do
       auto fitChargeB = fitParameters[4];
       auto fitChargeNB = fitParameters[5];
       if (!fitAsymm) {
-        auto [chargeFracNB, chargeFracB] = GetChargeFraction(selectedDigits, fitParameters[0], fitParameters[1]);
+        auto [chargeFracNB, chargeFracB] = GetChargeFraction(selectedDigits, fitParameters[0], fitParameters[1],
+                                                             fitParameters[2], fitParameters[3]);
         fitChargeB = chargeB / chargeFracB;
         fitChargeNB = chargeNB / chargeFracNB;
       }

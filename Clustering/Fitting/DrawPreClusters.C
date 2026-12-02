@@ -218,8 +218,8 @@ void DrawPreClusters(int run, bool applyTrackSelection = false, bool applyCluste
 
     // cut on the smallest digit charge from the theoretical Mathieson distribution
     auto [minChargeNB, minChargeB] = GetMinChargeIntegral(selectedDigits, localX, localY, k3x, k3y, chargeNB, chargeB);
-    if (applyClusterSelection && ((minADCFit > 0. && (minChargeNB < minADCFit || minChargeB < minADCFit)) ||
-                                  (minADCFit < 0. && minChargeNB >= -minADCFit && minChargeB >= -minADCFit))) {
+    if ((minADCFit > 0. && (minChargeNB < minADCFit || minChargeB < minADCFit)) ||
+        (minADCFit < 0. && minChargeNB >= -minADCFit && minChargeB >= -minADCFit)) {
       continue;
     }
 
