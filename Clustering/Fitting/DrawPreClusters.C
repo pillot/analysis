@@ -99,6 +99,7 @@ void DrawPreClusters(int run, bool applyTrackSelection = false, bool applyCluste
 
   int nClusters = dataReader->GetEntries(false);
   int iCluster = 0;
+  int selected = 0;
   auto tStart = std::chrono::high_resolution_clock::now();
   while (dataReader->Next()) {
     if (++iCluster % 100000 == 0) {
@@ -223,6 +224,8 @@ void DrawPreClusters(int run, bool applyTrackSelection = false, bool applyCluste
       continue;
     }
 
+    ++selected;
+
     // double maxChargeB = -1;
     // Digit* digitMaxB = nullptr;
     // double maxChargeNB = -1;
@@ -262,6 +265,7 @@ void DrawPreClusters(int run, bool applyTrackSelection = false, bool applyCluste
   auto tEnd = std::chrono::high_resolution_clock::now();
   std::chrono::duration<double> timer = tEnd - tStart;
   cout << "\r\033[Kprocessing completed. Duration = " << timer.count() << " s" << endl;
+  cout << "selected clusters = " << selected << " / " << nClusters << endl;
 
   dataFileIn->Close();
 
