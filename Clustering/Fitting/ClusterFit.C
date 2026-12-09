@@ -2,8 +2,11 @@
 #include <array>
 #include <cmath>
 #include <chrono>
+#include <filesystem>
 #include <string>
 #include <vector>
+
+#include <fmt/format.h>
 
 #include <TCanvas.h>
 #include <TFile.h>
@@ -31,20 +34,36 @@ using o2::mch::TrackParamStruct;
 static constexpr double pi = 3.14159265358979323846;
 
 //_________________________________________________________________________________________________
-void ClusterFit(int run, bool fitAsymm = true, std::string errorMode = "MLS", double errorAlpha = 1.,
+// run: run number
+//
+// inFile: root data file
+//
+// fitAsymm = true --> fit bending and non-bending cluster charge separately
+//
+// errorMode = "LS", "MLS", "MC", "MULT_X_Y_Z" or "const", combined with errorAlpha (see FitUtils.h)
+// MULT_X_Y_Z uses sigma = X*sqrt(Q) + Y*Q + Z*Q*sqrt(Q), matching the TMC noise model syntax
+//
+// k3x and k3y: K3 parameters used to initialize the fit
+//
+// correctCharge = true --> use corrected precluster charges instead of raw charges to initialize the fit
+//
+// fix: fix (=1) or not (=0) each of the fit parameters (x, y, k3x, k3y, qBtot, qNBtot)
+//
+// minADC: select preclusters with all digit charges above this threshold (or reject them if minADC < 0)
+//
+// minADCFit: select preclusters with all digit charges from fit above this threshold (or reject them if minADCFit < 0)
+//_________________________________________________________________________________________________
+/// fit the digits attached to the selected preclusters with Mathieson functions.
+/// store the new clusters together with the corresponding input data and fit results
+/// in a subdirectory inFile__fit/ at the same location as inFile.
+/// require the MCH mapping to be loaded: gSystem->Load("libO2MCHMappingImpl4")
+//_________________________________________________________________________________________________
+void ClusterFit(int run, std::string inFile, bool fitAsymm = true,
+                std::string errorMode = "MLS", double errorAlpha = 1.,
                 double k3x = 0.3, double k3y = 0.3, bool correctCharge = false,
                 std::array<int, 6> fix = {0, 0, 1, 1, 0, 0},
-                double minADC = 14., double minADCFit = 0.,
-                std::string inFile = "clusters.root", std::string outFile = "newclusters.root")
+                double minADC = 14., double minADCFit = 0.)
 {
-  /// fit the digits attached to the selected clusters with Mathieson functions
-  /// fitAsymm = true --> fit bending and non-bending cluster charge separately
-  /// errorMode = "LS", "MLS", "MC", "MULT_X_Y_Z" or "const", combined with errorAlpha (see FitUtils.h)
-  /// MULT_X_Y_Z uses sigma = X*sqrt(Q) + Y*Q + Z*Q*sqrt(Q), matching the TMC noise model syntax
-  /// select preclusters with all digit ADC values from the fit > minADCFit (or reject them if minADCFit < 0)
-  /// store the new clusters together with the corresponding input data in outFile
-  /// require the MCH mapping to be loaded: gSystem->Load("libO2MCHGeometryTransformer"),  gSystem->Load("libO2MCHMappingImpl4"), gSystem->Load("libO2MCHTracking")
-
   // get error function for chi2 calculation
   auto error = GetErrorFunc(errorMode, errorAlpha);
 
@@ -62,7 +81,15 @@ void ClusterFit(int run, bool fitAsymm = true, std::string errorMode = "MLS", do
     mcParameters = std::make_unique<TTreeReaderArray<double>>(*dataReader, "parameters");
   }
 
+  // Create the output directory if it doesn't exist
+  std::filesystem::path inFilePath(inFile);
+  auto outDir = inFilePath.parent_path() / (inFilePath.stem().string() + "__fit");
+  std::filesystem::create_directories(outDir);
+
   // setup the output
+  auto outFile = fmt::format("{}/newclusters_{}_{}_{}_{}_{}_{}_{}-{}-{}-{}-{}-{}_{}_{}.root",
+                             outDir.string(), fitAsymm, errorMode, errorAlpha, k3x, k3y, correctCharge,
+                             fix[0], fix[1], fix[2], fix[3], fix[4], fix[5], minADC, minADCFit);
   TFile dataFileOut(outFile.c_str(), "recreate");
   TTree* dataTreeOut = dataReader->GetTree()->CloneTree(0);
   dataTreeOut->SetTitle("tree with input and output data");
@@ -206,7 +233,9 @@ void ClusterFit(int run, bool fitAsymm = true, std::string errorMode = "MLS", do
   cout << "\r\033[Kprocessing completed. Duration = " << timer.count() << " s" << endl;
   cout << "selected clusters = " << selected << " / " << nClusters << " (" << 100. * selected / nClusters << "%)" << endl;
   cout << "successfully fitted = " << fitted << " / " << selected << " (" << 100. * fitted / selected << "%)" << endl;
-  cout << "selected on digit ADC = " << selected2 << " / " << fitted << " (" << 100. * selected2 / fitted << "%)" << endl;
+  cout << "selected on digit ADCfit = " << selected2 << " / " << fitted << " (" << 100. * selected2 / fitted << "%)" << endl;
+  cout << "input file : " << inFile << endl;
+  cout << "output file : " << outFile << endl;
 
   gStyle->SetOptStat(1);
 

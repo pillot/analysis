@@ -1,6 +1,7 @@
 #include <array>
 #include <cmath>
 #include <chrono>
+#include <filesystem>
 #include <memory>
 #include <string>
 #include <vector>
@@ -12,7 +13,6 @@
 #include <TTreeReader.h>
 #include <TTreeReaderValue.h>
 #include <TTreeReaderArray.h>
-#include <TSystem.h>
 #include "CommonUtils/ConfigurableParam.h"
 #include "DataFormatsMCH/Cluster.h"
 #include "DataFormatsMCH/Digit.h"
@@ -82,6 +82,11 @@ static constexpr double pi = 3.14159265358979323846;
 //      "const" = constant threshold
 //
 // maxTrials: number of times the toy MC is retried before the precluster is dropped
+//
+// minADC: select preclusters with all digit charges above this threshold (or reject them if minADC < 0)
+//
+// minADCFit: select preclusters with all digit charges from the theoretical Mathieson distribution
+//            above this threshold (or reject them if minADCFit < 0)
 //_________________________________________________________________________________________________
 /// store the new clusters together with the corresponding input data in the ouput file
 /// require the MCH mapping to be loaded: gSystem->Load("libO2MCHMappingImpl4")
@@ -144,13 +149,13 @@ void BuildToyMC(int run, std::string inFile, std::string mode,
   }
 
   // Create the output directory if it doesn't exist
-  std::string outDir = "production/tmc/";
-  outDir += inFile.substr(0, inFile.size() - 5);
-  gSystem->mkdir(outDir.c_str(), true);
+  std::filesystem::path inFilePath(inFile);
+  auto outDir = inFilePath.parent_path() / (inFilePath.stem().string() + "__tmc");
+  std::filesystem::create_directories(outDir);
 
   // setup the output
-  auto outFile = fmt::format("{}/tmc_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}.root",
-                             outDir, run, mode, selectFittable, selectCharge, selectK3xy, pos,
+  auto outFile = fmt::format("{}/clusters_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}_{}.root",
+                             outDir.string(), mode, selectFittable, selectCharge, selectK3xy, pos,
                              genCharge, genK3xy, asymm, noise, threshold, maxTrials, minADC, minADCFit);
   TFile dataFileOut(outFile.c_str(), "recreate");
   TTree* dataTreeOut = new TTree("data", "tree tmc data");
