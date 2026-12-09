@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <numeric>
+#include <string>
 #include <vector>
 
 #include <fmt/format.h>
@@ -39,13 +41,12 @@ static constexpr double pi = 3.14159265358979323846;
 void CheckConsistency(bool useCorrectedCharge, double fitChargeNB, double fitChargeB);
 
 //_________________________________________________________________________________________________
-// require the MCH mapping to be loaded:
-// gSystem->Load("libO2MCHGeometryTransformer"),  gSystem->Load("libO2MCHMappingImpl4"), gSystem->Load("libO2MCHTracking")
-
-// Fill a THnSparse (10 axis) with the residuals and others information of the pre-cluster, to be treated later in ProjectionSparse.C
-// Can useCorrectedCharge for asymmetry and ADCFit selections in case e.g. bending and non-bending charges were not fitted separately
-// Residuals are always computed using fitted charge(s)
-void ResidualsSparse(int run, const char* inFile = "clusters.root", const char* outFile = "residuals_sparse.root",
+/// Fill a THnSparse (10 axis) with the residuals and others information of the pre-cluster, to be treated later in ProjectionSparse.C
+/// Can useCorrectedCharge for asymmetry and ADCFit selections in case e.g. bending and non-bending charges were not fitted separately
+/// Residuals are always computed using fitted charge(s)
+/// The output file name is based on inFile and stored at the same location
+/// require the MCH mapping to be loaded: gSystem->Load("libO2MCHMappingImpl4")
+void ResidualsSparse(int run, std::string inFile = "clusters.root",
                      double minADC = 14., double minADCFit = 5., bool useCorrectedCharge = false)
 {
 
@@ -71,7 +72,7 @@ void ResidualsSparse(int run, const char* inFile = "clusters.root", const char* 
   //________________________________________________________________________________________________
   std::cout << "loading data ..." << std::endl;
 
-  auto [dataFileIn, dataReader] = LoadData(inFile, "data");
+  auto [dataFileIn, dataReader] = LoadData(inFile.c_str(), "data");
   TTreeReaderValue<TrackParamStruct> trackParam(*dataReader, "trackParameters");
   TTreeReaderValue<int> trackTime(*dataReader, "trackTime");
   TTreeReaderValue<Cluster> cluster(*dataReader, "clusters");
@@ -316,7 +317,10 @@ void ResidualsSparse(int run, const char* inFile = "clusters.root", const char* 
 
   // output
   std::cout << "Saving plots ..." << std::endl;
-  TFile fOut(outFile, "recreate");
+  std::filesystem::path inFilePath(inFile);
+  auto outFileExt = fmt::format("__residuals_{}_{}_{}.root", minADC, minADCFit, useCorrectedCharge);
+  auto outFile = inFilePath.parent_path() / (inFilePath.stem().string() + outFileExt);
+  TFile fOut(outFile.c_str(), "recreate");
   for (THnSparseD* const& h : hPreClusterInfoMULTI) {
     if (h)
       h->Write();
@@ -359,6 +363,8 @@ void ResidualsSparse(int run, const char* inFile = "clusters.root", const char* 
   cout << "discarded clusters (cut on ADC): " << discarded_cut_ADC << " / " << nClustersSelected - discarded_cut_k3 << endl;
   cout << "discarded clusters (cut on ADCfit): " << discarded_cut_ADC_fit << " / " << nClustersSelected - discarded_cut_k3 - discarded_cut_ADC << endl;
   cout << "TOTAL discarded clusters : " << discarded_cut_ADC_fit + discarded_cut_ADC + discarded_cut_k3 << " / " << nClustersSelected << endl;
+  cout << "input file : " << inFile << endl;
+  cout << "output file : " << outFile << endl;
 }
 
 //_________________________________________________________________________________________________

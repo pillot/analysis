@@ -88,7 +88,9 @@ static constexpr double pi = 3.14159265358979323846;
 // minADCFit: select preclusters with all digit charges from the theoretical Mathieson distribution
 //            above this threshold (or reject them if minADCFit < 0)
 //_________________________________________________________________________________________________
-/// store the new clusters together with the corresponding input data in the ouput file
+/// simulate new clusters and associated digits based on input precluster/cluster informations
+/// store the new clusters and digits together with the corresponding input parameters
+/// in a subdirectory inFile__tmc/ at the same location as inFile.
 /// require the MCH mapping to be loaded: gSystem->Load("libO2MCHMappingImpl4")
 //_________________________________________________________________________________________________
 void BuildToyMC(int run, std::string inFile, std::string mode,

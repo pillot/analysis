@@ -1,37 +1,42 @@
+#include <cmath>
+#include <filesystem>
+#include <map>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include <fmt/format.h>
+
 #include <TCanvas.h>
 #include <TFile.h>
 #include <TH1D.h>
 #include <TH2D.h>
 #include <THnSparse.h>
 #include <TROOT.h>
-#include <fmt/format.h>
-
-#include <cmath>
-#include <map>
-#include <optional>
-#include <string>
-#include <vector>
 
 #include "PlotsUtils.h"
 #include "ResolutionUtils.h"
 
+typedef std::pair<std::optional<double>, std::optional<double>> Range;
+
 //_________________________________________________________________________________________________
-// This macro creates a root file containing TList for each (station x cathode x sparse type) combination
-// sparse types : Fit (sigma_output), Noise (sigma_noise, ToyMC only), Total (sqrt(sigma_noise^2+sigma_Y^2), ToyMC only)
-// + one TH2D which represents the residuals (ADC data - ADC fit) vs ADC fit
-// cuts on asymmetry, total charge of the precluster, pvalue, NofSamples and the distance to the closest wire can be made
-// cuts mean looking into a specific range (except for wire)
-void ProjectionSparse(
-  const std::string& inFile = "residuals_sparse.root",
-  const std::string& outFile = "projection_sparse.root",
-  const bool auto_bin = true,                 // adjust bin in the resolution extraction
-  const std::pair<int, int>& projYX = {1, 2}, // default is Residual vs ADC from fitted pad
-  const std::pair<std::optional<double>, std::optional<double>>& asym = {std::nullopt, std::nullopt},
-  const std::pair<std::optional<double>, std::optional<double>>& chargetot = {std::nullopt, std::nullopt},
-  const std::pair<std::optional<double>, std::optional<double>>& pvalue = {std::nullopt, std::nullopt},
-  const std::pair<std::optional<double>, std::optional<double>>& nsamples = {std::nullopt, std::nullopt},
-  const std::pair<std::optional<double>, std::optional<double>>& fraction = {std::nullopt, std::nullopt},
-  const std::string& wire = "")
+/// This macro creates a root file containing, for each (station x cathode x sparse type) combination,
+/// a 2D projection histogram according to projYX (default is residual vs ADC from fit)
+/// + a list of 1D projection histograms along Y in various bins of X
+/// from which the resolution in extracted (meaningful if projYX = {1, 2}).
+/// Sparse types: Fit (sigma_output), Noise (sigma_noise, ToyMC only), Total (sqrt(sigma_noise^2+sigma_Y^2), ToyMC only).
+/// - auto_bin : adjust the bins in X automatically or use fixed binning
+/// - a range of cluster charge asymmetry, cluster charge, pvalue, NofSamples and charge fraction seen by digits can be selected
+/// - clusters can also be selected according to their distance to the closest wire ("top", "between" or "crossover")
+/// The output file name is based on inFile and stored at the same location
+void ProjectionSparse(const std::string inFile, const bool auto_bin = true,
+                      const std::pair<int, int> projYX = {1, 2},
+                      const Range asymm = {std::nullopt, std::nullopt},
+                      const Range chargetot = {std::nullopt, std::nullopt},
+                      const Range pvalue = {std::nullopt, std::nullopt},
+                      const Range nsamples = {std::nullopt, std::nullopt},
+                      const Range fraction = {std::nullopt, std::nullopt},
+                      const std::string wire = "")
 {
   auto warning = [](const std::string& label, const auto& range) {
     if (range.first && range.second) {
@@ -40,14 +45,18 @@ void ProjectionSparse(
     }
   };
 
-  warning("Asymmetry", asym);
+  warning("Asymmetry", asymm);
   warning("Total Charge (ADC)", chargetot);
   warning("P-Value", pvalue);
   warning("NofSamples", nsamples);
   warning("Fraction", fraction);
 
   if (!wire.empty()) {
-    std::cout << "-- WARNING -- : WIRE selection is activated\n";
+    if (wire != "top" && wire != "between" && wire != "crossover") {
+      std::cerr << "unknown wire selection mode " << wire << ". Must be 'top', 'between' or 'crossover'" << std::endl;
+      exit(-1);
+    }
+    std::cout << "-- WARNING -- : WIRE selection is activated" << std::endl;
     std::cout << "SELECTION : " << wire << std::endl;
   }
 
@@ -85,34 +94,18 @@ void ProjectionSparse(
       }
 
       // apply range cuts if needed :
+      auto setRangeUser = [hSparse](int axis, const Range& range) -> void {
+        if (range.first && range.second) {
+          hSparse->GetAxis(axis)->SetRangeUser(*range.first, *range.second);
+        }
+      };
+      setRangeUser(0, pvalue);    // P-Value
+      setRangeUser(6, asymm);     // Asymmetry
+      setRangeUser(4, chargetot); // Total Charge (ADC)
+      setRangeUser(5, nsamples);  // nSamples
+      setRangeUser(9, fraction);  // fraction
 
-      // P-Value
-      if (pvalue.first && pvalue.second) {
-        hSparse->GetAxis(0)->SetRangeUser(*pvalue.first, *pvalue.second);
-      }
-
-      // Asymmetry
-      if (asym.first && asym.second) {
-        hSparse->GetAxis(6)->SetRangeUser(*asym.first, *asym.second);
-      }
-
-      // Total Charge (ADC)
-      if (chargetot.first && chargetot.second) {
-        hSparse->GetAxis(4)->SetRangeUser(*chargetot.first, *chargetot.second);
-      }
-
-      // nSamples
-      if (nsamples.first && nsamples.second) {
-        hSparse->GetAxis(5)->SetRangeUser(*nsamples.first, *nsamples.second);
-      }
-
-      // fraction
-      if (fraction.first && fraction.second) {
-        hSparse->GetAxis(9)->SetRangeUser(*fraction.first, *fraction.second);
-      }
-
-      // Wire
-      TAxis* axis7 = hSparse->GetAxis(7);
+      TAxis* axis7 = hSparse->GetAxis(7); // Wire
       if (wire == "top") {
         axis7->SetRange(1, 1);
       } else if (wire == "between") {
@@ -121,8 +114,7 @@ void ProjectionSparse(
         axis7->SetRange(2, 2);
       }
 
-      // Cathode
-      TAxis* axis8 = hSparse->GetAxis(8);
+      TAxis* axis8 = hSparse->GetAxis(8); // Cathode
       std::string cathode = (i % 2 == 0) ? "Bend" : "NBend";
       if (i % 2 == 0) {
         axis8->SetRange(2, 2); // Bending bin
@@ -135,6 +127,7 @@ void ProjectionSparse(
       auto hName = fmt::format("h2D_{}_{}_{}", label, sStation[i / 2], cathode);
       h2D->SetName(hName.c_str());
       h2D->SetTitle(hName.c_str());
+      h2D->SetDirectory(0);
 
       auto lName = fmt::format("Residual_{}_{}_{}", label, sStation[i / 2], cathode);
       TList* list = new TList();
@@ -156,6 +149,7 @@ void ProjectionSparse(
       labelHistos[label].push_back(h2D);
     }
   }
+
   gStyle->SetOptStat(1);
   for (const auto& [prefix, label] : sparseTypes) {
     if (labelHistos.count(label) && !labelHistos[label].empty()) {
@@ -166,6 +160,26 @@ void ProjectionSparse(
 
   std::cout << "Saving plots ..." << std::endl;
 
+  auto addExt = [](std::string label, const Range& range) -> std::string {
+    if (range.first && range.second) {
+      return fmt::format("_{}_{}-{}", label, *range.first, *range.second);
+    }
+    return "";
+  };
+
+  std::string outFileExt("__projection");
+  outFileExt += addExt("asymm", asymm);
+  outFileExt += addExt("chargetot", chargetot);
+  outFileExt += addExt("pvalue", pvalue);
+  outFileExt += addExt("nsamples", nsamples);
+  outFileExt += addExt("fraction", fraction);
+  if (!wire.empty()) {
+    outFileExt += fmt::format("_{}", wire);
+  }
+  outFileExt += ".root";
+
+  std::filesystem::path inFilePath(inFile);
+  auto outFile = inFilePath.parent_path() / (inFilePath.stem().string() + outFileExt);
   TFile fOut(outFile.c_str(), "recreate");
   if (fOut.IsZombie()) {
     std::cerr << "Error: Cannot open output file " << outFile << std::endl;
@@ -187,5 +201,7 @@ void ProjectionSparse(
 
   auto tEnd = std::chrono::high_resolution_clock::now();
   std::chrono::duration<double> timer = tEnd - tStart;
-  cout << "\r\033[Kprocessing completed. Duration = " << timer.count() << " s" << endl;
+  cout << "processing completed. Duration = " << timer.count() << " s" << endl;
+  cout << "input file : " << inFile << endl;
+  cout << "output file : " << outFile << endl;
 }
