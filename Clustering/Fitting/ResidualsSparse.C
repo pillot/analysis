@@ -280,7 +280,11 @@ void ResidualsSparse(int run, std::string inFile = "clusters.root",
       for (const auto& digit : selectedDigits) {
         ++iDigit;
         auto adcTrue = GetChargeIntegral(digit, parNoise);
+        clusterParameters[4] = parNoise[4]; // must be consistent with the
+        clusterParameters[5] = parNoise[5]; // charge used to compute adcTrue
         FillResolutionInfo(digit, adcTrue, plane[iDigit], clusterParameters, hPreClusterInfoNoise[iSt]);
+        clusterParameters[4] = parTotal[4]; // must be consistent with the
+        clusterParameters[5] = parTotal[5]; // charge used to compute adcTotal
         FillResolutionInfo(digit, GetChargeIntegral(digit, parTotal), plane[iDigit], clusterParameters, hPreClusterInfoTotal[iSt]);
         h2ADCtrueVsADCfit[iSt]->Fill(adcFit[iDigit], adcTrue);
       }
