@@ -25,11 +25,12 @@ typedef std::pair<std::optional<double>, std::optional<double>> Range;
 /// + a list of 1D projection histograms along Y in various bins of X
 /// from which the resolution in extracted (meaningful if projYX = {1, 2}).
 /// Sparse types: Fit (sigma_output), Noise (sigma_noise, ToyMC only), Total (sqrt(sigma_noise^2+sigma_Y^2), ToyMC only).
-/// - auto_bin : adjust the bins in X automatically or use fixed binning
+/// - binning in X can be adjusted automatically ("auto"), fixed ("fix") or copied from binRef file ("copy")
 /// - a range of cluster charge asymmetry, cluster charge, pvalue, NofSamples and charge fraction seen by digits can be selected
 /// - clusters can also be selected according to their distance to the closest wire ("top", "between" or "crossover")
 /// The output file name is based on inFile and stored at the same location
-void ProjectionSparse(const std::string inFile, const bool auto_bin = true,
+void ProjectionSparse(const std::string inFile,
+                      const std::string binning = "auto", const std::string binRefFile = "",
                       const std::pair<int, int> projYX = {1, 2},
                       const Range asymm = {std::nullopt, std::nullopt},
                       const Range chargetot = {std::nullopt, std::nullopt},
@@ -38,27 +39,37 @@ void ProjectionSparse(const std::string inFile, const bool auto_bin = true,
                       const Range fraction = {std::nullopt, std::nullopt},
                       const std::string wire = "")
 {
-  auto warning = [](const std::string& label, const auto& range) {
+
+  // currently the function that extracts the resolution works with residuals vs ADC_fit 2D histograms
+  if (projYX.first != 1 && projYX.second != 2) {
+    std::cout << "-- WARNING -- : extraction of resolution expects projYX = {1, 2} ({residuals, ADC_fit})" << endl;
+  }
+
+  // check to requested selections
+  auto info = [](const std::string& label, const auto& range) {
     if (range.first && range.second) {
-      std::cout << "-- WARNING -- : " << label << " selection is activated\n";
+      std::cout << "-- INFO -- : " << label << " selection is activated\n";
       std::cout << "SELECTION : " << *range.first << " < " << label << " < " << *range.second << "\n";
     }
   };
 
-  warning("Asymmetry", asymm);
-  warning("Total Charge (ADC)", chargetot);
-  warning("P-Value", pvalue);
-  warning("NofSamples", nsamples);
-  warning("Fraction", fraction);
+  info("Asymmetry", asymm);
+  info("Total Charge (ADC)", chargetot);
+  info("P-Value", pvalue);
+  info("NofSamples", nsamples);
+  info("Fraction", fraction);
 
   if (!wire.empty()) {
     if (wire != "top" && wire != "between" && wire != "crossover") {
       std::cerr << "unknown wire selection mode " << wire << ". Must be 'top', 'between' or 'crossover'" << std::endl;
       exit(-1);
     }
-    std::cout << "-- WARNING -- : WIRE selection is activated" << std::endl;
+    std::cout << "-- INFO -- : WIRE selection is activated" << std::endl;
     std::cout << "SELECTION : " << wire << std::endl;
   }
+
+  // get the function that will define the binning to study the resolution
+  auto setupBins = GetSetupBinsFunc(binning, binRefFile);
 
   std::cout << "loading data ..." << std::endl;
   TFile f(inFile.c_str(), "read");
@@ -70,6 +81,7 @@ void ProjectionSparse(const std::string inFile, const bool auto_bin = true,
   // TList created on-the-fly for each (station x cathode x sparse type) found in the file
   std::map<std::string, std::vector<TH2D*>> labelHistos;
   std::vector<TList*> allListResidual;
+  std::map<std::string, Intervals> allBins;
   std::string sStation[3] = {"St1", "St2", "St345"};
 
   // sparse types : {THnSparse name prefix, output label}
@@ -85,9 +97,8 @@ void ProjectionSparse(const std::string inFile, const bool auto_bin = true,
 
   for (const auto& [prefix, label] : sparseTypes) {
     for (int i = 0; i < 6; i++) {
-      auto sName = fmt::format("{}{}", prefix, sStation[i / 2]);
-
       // multi dimensional histogram whose axes are : {pvalue, residuals, ADC_fit, ADC_mes, ADC_cluster, nSamples, Asymm, Wire, Cathode, fraction}
+      auto sName = fmt::format("{}{}", prefix, sStation[i / 2]);
       auto hSparse = dynamic_cast<THnSparse*>(f.Get(sName.c_str()));
       if (!hSparse) {
         continue; // skip if sparse not present in file (Noise/Total absent on DATA input)
@@ -124,17 +135,23 @@ void ProjectionSparse(const std::string inFile, const bool auto_bin = true,
 
       // 2D projection
       TH2D* h2D = dynamic_cast<TH2D*>(hSparse->Projection(projYX.first, projYX.second));
-      auto hName = fmt::format("h2D_{}_{}_{}", label, sStation[i / 2], cathode);
+      auto hTitle = fmt::format("{}_{}_{}", label, sStation[i / 2], cathode);
+      auto hName = fmt::format("h2D_{}", hTitle);
       h2D->SetName(hName.c_str());
-      h2D->SetTitle(hName.c_str());
+      h2D->SetTitle(hTitle.c_str());
       h2D->SetDirectory(0);
 
-      auto lName = fmt::format("Residual_{}_{}_{}", label, sStation[i / 2], cathode);
-      TList* list = new TList();
-      list->SetName(lName.c_str());
+      // define the binning to study the resolution
+      auto bins = setupBins(h2D);
+      if (label == "Fit") {
+        auto bName = fmt::format("Bins_{}_{}", hTitle, h2D->GetXaxis()->GetTitle());
+        allBins.try_emplace(bName, bins);
+      }
 
-      int statistic = 2000;
-      Resolution(list, h2D, statistic, auto_bin);
+      // extract the resolution in each bin
+      auto list = Resolution(h2D, bins);
+      auto lName = fmt::format("Residual_{}", hTitle);
+      list->SetName(lName.c_str());
       allListResidual.push_back(list);
 
       // reduce the binning to avoid memory issue when saving the canvas
@@ -167,7 +184,7 @@ void ProjectionSparse(const std::string inFile, const bool auto_bin = true,
     return "";
   };
 
-  std::string outFileExt("__projection");
+  auto outFileExt = fmt::format("__projection_{}", binning);
   outFileExt += addExt("asymm", asymm);
   outFileExt += addExt("chargetot", chargetot);
   outFileExt += addExt("pvalue", pvalue);
@@ -188,6 +205,10 @@ void ProjectionSparse(const std::string inFile, const bool auto_bin = true,
 
   for (auto* list : allListResidual) {
     fOut.WriteTObject(list, list->GetName());
+  }
+
+  for (const auto& [name, bins] : allBins) {
+    fOut.WriteObject(&bins, name.c_str());
   }
 
   for (const auto& [prefix, label] : sparseTypes) {

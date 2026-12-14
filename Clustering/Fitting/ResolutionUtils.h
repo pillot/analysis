@@ -3,12 +3,19 @@
 
 #include <algorithm>
 #include <cmath>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
 #include <utility>
 #include <vector>
+
+#include <fmt/format.h>
 
 #include <Math/ProbFunc.h>
 #include <TAxis.h>
 #include <TF1.h>
+#include <TFile.h>
 #include <THnSparse.h>
 #include <TH1D.h>
 #include <TH2D.h>
@@ -19,6 +26,9 @@
 #include "DataFormatsMCH/Digit.h"
 
 using o2::mch::Digit;
+
+typedef std::vector<std::pair<int, int>> Intervals;
+typedef std::function<Intervals(TH2D*)> SetupBinsFunc;
 
 //_________________________________________________________________________________________________
 // create the THnSparse (10 axes) to extract the resolution in the residuals later
@@ -200,11 +210,96 @@ void FillK3Info(const std::vector<double>& parameters, THnSparseD* h)
 }
 
 //_________________________________________________________________________________________________
-// fit function of the ADC - ADC_fit residuals that convolutes pad charge resolution with ADC threshold
+/// return the function that will define the binning in X to study the resolution versus X
+/// that function takes a 2D histogram as input to define the binning and/or
+/// ensure that the statistics in each bin passes a certain threshold
+SetupBinsFunc GetSetupBinsFunc(std::string binning = "auto", std::string binRefFile = "")
+{
+  // automatic binning
+  if (binning == "auto") {
+    return [](TH2D* hist2D) -> Intervals {
+      static const int minStat = 2000;
+      std::unique_ptr<TH1D> projX(hist2D->ProjectionX());
+      int min = projX->FindFirstBinAbove(0);
+      Intervals intervals{};
+      for (int max = min; max <= projX->GetNbinsX(); max++) {
+        if (projX->Integral(min, max) > minStat) {
+          intervals.push_back(std::make_pair(min, max));
+          min = max + 1;
+        }
+      }
+      return intervals;
+    };
+  }
+
+  // hardcoded binning in the ADC range [20, 10000]
+  if (binning == "fix") {
+    return [](TH2D* hist2D) -> Intervals {
+      static const int minStat = 300;
+      static const int binSize[5] = {1, 4, 10, 25, 100};
+      static const int binSwitch[5] = {500, 1000, 2500, 5000, 10001 - binSize[4] + 1};
+      int binStart = 20;
+      std::unique_ptr<TH1D> projX(hist2D->ProjectionX());
+      Intervals intervals{};
+      for (int i = 0; i < 5; ++i) {
+        for (; binStart < binSwitch[i]; binStart += binSize[i]) {
+          int min = projX->FindBin(binStart);
+          int max = projX->FindBin(binStart + binSize[i] - 1);
+          if (projX->Integral(min, max) > minStat) {
+            intervals.push_back(std::make_pair(min, max));
+          }
+        }
+      }
+      return intervals;
+    };
+  }
+
+  // binning taken from binRefFile
+  if (binning == "copy") {
+    if (binRefFile.empty()) {
+      std::cerr << "the binning mode 'copy' requires a reference file to be provided" << std::endl;
+      exit(-1);
+    }
+    return [binRefFile](TH2D* hist2D) -> Intervals {
+      std::unique_ptr<TFile> file(TFile::Open(binRefFile.c_str(), "READ"));
+      if (!file || file->IsZombie()) {
+        std::cerr << "reference binning file '" << binRefFile << "' not found" << std::endl;
+        exit(-1);
+      }
+      auto bName = fmt::format("Bins_{}_{}", hist2D->GetTitle(), hist2D->GetXaxis()->GetTitle());
+      for (const std::string_view label : {"Noise", "Total"}) {
+        if (auto pos = bName.find(label); pos != std::string::npos) {
+          bName.replace(pos, label.size(), "Fit");
+        }
+      }
+      std::unique_ptr<Intervals> intervalsIn(file->Get<Intervals>(bName.c_str()));
+      if (!intervalsIn) {
+        std::cerr << "reference binning '" << bName << "' not found" << std::endl;
+        exit(-1);
+      }
+      file->Close();
+      static const int minStat = 500;
+      std::unique_ptr<TH1D> projX(hist2D->ProjectionX());
+      Intervals intervals{};
+      for (const auto [min, max] : *intervalsIn) {
+        if (projX->Integral(min, max) > minStat) {
+          intervals.push_back(std::make_pair(min, max));
+        }
+      }
+      return intervals;
+    };
+  }
+
+  std::cerr << "unknown binning mode " << binning << ". Must be 'auto', 'fix' or 'copy'" << std::endl;
+  exit(-1);
+}
+
+//_________________________________________________________________________________________________
+// fit function of the ADC_mes - ADC_fit residuals that convolutes pad charge resolution with ADC threshold
 // p[0] = normalization
 // p[1] = systematic shift
 // p[2] = resolution
-// p[3] = mean value of the ADC interval being fitted (should be fixed)
+// p[3] = mean value of the ADC_fit interval being fitted (should be fixed)
 double ADCResolutionWithThreshold(double* x, double* p)
 {
   // threshold parameters
@@ -221,73 +316,18 @@ double ADCResolutionWithThreshold(double* x, double* p)
 }
 
 //_________________________________________________________________________________________________
-// extract the resolution (std) of the residuals distribution for different ADC which are defined as : residuals = ADC - ADC_fit
-// project the TH2D into a corresponding axis ->
-// on X : to chose a bin of ADC which has enough statistics to extract a correct resolution
-// on Y : to extract the resolution (std) of the residuals distribution of the corresponding ADC binning
-// the fit for the std is done several times because of the shape of the residuals distribution (see current studies)
-// use auto binning (size vary with a define statistic) or harcoded binning (pre defined binning)
-// save results in TList with the fit properties (i.e. : chi2, std, mean, ...)
-void Resolution(TList*& list, TH2D* hist2D, int minStat, bool auto_bin)
+// extract the resolution from the residuals distribution for different ADC intervals
+// hist2D is expected to contain residuals (defined as ADC_mes - ADC_fit) versus ADC_fit
+// the fit of the residuals is done several times because of the shape of the distribution
+// return the list of residuals distributions with their last fit results
+TList* Resolution(const TH2D* hist2D, const Intervals& intervals)
 {
-  // default digit range value : 20 - 10000 ADC
-  static int start = 20;
-  static int end = 10000;
+  TList* list = new TList();
 
-  TH1D* projX = hist2D->ProjectionX();
-  int binStart = projX->FindBin(start);
-  int binEnd = projX->FindBin(end);
-
-  std::vector<std::pair<int, int>> intervals;
-
-  if (auto_bin) {
-    int bin_i = binStart;
-    for (int bin_j = binStart; bin_j < binEnd; bin_j++) {
-
-      int integral = projX->Integral(bin_i, bin_j);
-
-      if (integral > minStat) {
-        intervals.push_back(std::make_pair(bin_i, bin_j));
-        bin_i = bin_j + 1;
-      }
-    }
-  } else {
-    // hardcoded binning
-    std::vector<std::pair<int, int>> charge_bin;
-
-    for (int i = start; i <= 500; i += 1) {
-      charge_bin.push_back({i, i});
-    }
-    for (int i = charge_bin.back().second + 1; i <= 1000; i += 4) {
-      charge_bin.push_back({i, i + 3});
-    }
-    for (int i = charge_bin.back().second + 1; i <= 2500; i += 10) {
-      charge_bin.push_back({i, i + 9});
-    }
-    for (int i = charge_bin.back().second + 1; i <= 5000; i += 16) {
-      charge_bin.push_back({i, i + 15});
-    }
-    for (int i = charge_bin.back().second + 1; i <= end - 25; i += 26) {
-      charge_bin.push_back({i, i + 25});
-    }
-
-    for (const auto& [min, max] : charge_bin) {
-      int bin_i = projX->FindBin(min);
-      int bin_j = projX->FindBin(max);
-      int integral = projX->Integral(bin_i, bin_j);
-
-      if (integral > minStat) {
-        intervals.push_back(std::make_pair(bin_i, bin_j));
-      }
-    }
-  }
-
-  int index = 0;
   for (const auto& [min, max] : intervals) {
-
     // we save the charge interval into the name of the 1D projection
-    auto minADC = static_cast<int>(std::round(projX->GetBinCenter(min)));
-    auto maxADC = static_cast<int>(std::round(projX->GetBinCenter(max)));
+    auto minADC = static_cast<int>(std::round(hist2D->GetXaxis()->GetBinCenter(min)));
+    auto maxADC = static_cast<int>(std::round(hist2D->GetXaxis()->GetBinCenter(max)));
     TH1D* projY = hist2D->ProjectionY(Form("projY_%s_%d_%d", hist2D->GetName(), minADC, maxADC), min, max);
 
     // first gaussian fit to define the binning and set the next fit range around the peak
@@ -369,9 +409,9 @@ void Resolution(TList*& list, TH2D* hist2D, int minStat, bool auto_bin)
     }
 
     list->Add(projY);
-    index++;
   }
-  delete projX;
+
+  return list;
 }
 
 #endif
