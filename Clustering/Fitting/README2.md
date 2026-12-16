@@ -8,9 +8,9 @@
   * [ProjectionSparse.C](#projectionsparsec)
   * [DrawResolutionRatioComp.C](#drawresolutionratiocompc)
 * [Utils](#utils)
+  * [FitUtils.h](#fitutilsh)
   * [ToyMCUtils.h](#toymcutilsh)
   * [ResolutionUtils.h](#resolutionutilsh)
-  * [FitUtils.h](#fitutilsh)
   * [PlotsUtils.h](#plotsutilsh)
 
 # Requirements
@@ -38,42 +38,40 @@ K3 parameters can be studied independently with `K3Sparse.C` + `ProjectionK3Spar
 
 ### Description
 - Loop over the clusters selected by [SelectClusters.C](README.md#selectclustersc) (DATA) or produced by [BuildToyMC.C](#buildtoymcc) (TMC).
-- Apply selections on track angle (< 10°), digit time, mono-cathode rejection, disjoint precluster rejection, precluster charge asymmetry (< 0.5) and fittability.
-- Fit the digits of each selected precluster with Mathieson functions using a configurable error model and initial K3 values.
-- The `MULT_XpX_XpX_XpX` error model uses `sigma = a*sqrt(Q) + b*Q + g*Q*sqrt(Q)`, matching the TMC noise syntax (see [ToyMCUtils.h](#toymcutilsh)).
+- Apply selections on track angle (< 10°), digit time, mono-cathode precluster, composite precluster, digit charge, precluster charge asymmetry (< 0.5) and fittability.
+- Fit the digits of each selected precluster with Mathieson functions using configurable parameters.
 
 ### Output
-The output is a root file (default = `newclusters.root`) containing:
+The output is a root file named `newclusters_XXX.root`, where `XXX` lists the input parameters, and stored at the same location as the input file `inFile` in a subdirectory `inFile__fit/`. It contains:
 * a tree named `data`. Each entry contains:
     * the original cluster and associated track parameters, track time and digits (preserved from input)
-    * the fitted cluster position: `o2::mch::Cluster` (branch `newClusters`)
-    * the fit parameters `{X, Y, sqrtK3x, sqrtK3y, Qb, Qnb}`: `std::array<double, 6>` (branch `fitParameters`)
+    * a new `o2::mch::Cluster` at the fitted position: (branch `newClusters`)
+    * the fit parameters `{X, Y, k3x, k3y, Qb, Qnb}`: `std::array<double, 6>` (branch `fitParameters`)
     * the p-value and chi2 of the fit: `double` (branches `pvalue`, `chi2`)
     * if the input comes from [BuildToyMC.C](#buildtoymcc), the true pre-noise parameters branch `parameters` is propagated unchanged to the output
 * canvases with control plots of the selected preclusters
 
 ### Parameters
 - `run`: run number
+- `inFile`: input file
 - `fitAsymm` (default `true`): if `true`, the bending and non-bending total charges `Qb`/`Qnb` are fitted separately; if `false`, a single charge is used for both cathodes
-- `errorMode` (default `"MLS"`): error model for the fit weights
-  - `"LS"`: unweighted least squares
-  - `"MLS"`: Mathieson-weighted least squares (`sigma ∝ sqrt(ADCfit)`)
-  - `"MC"`: Gaussian noise (`sigma = 0.5 * sqrt(nSamples)`)
-  - `"MULT_XpX_XpX_XpX"`: multiplicative model `sigma = a*sqrt(Q) + b*Q + g*Q*sqrt(Q)` matching the TMC `MULT_` noise syntax
-  - `"const"`: uniform weight
-- `errorAlpha` (default `1.`): global scaling factor applied to the error model
-- `k3x`, `k3y` (default `0.3`): initial values of `sqrt(K3x)` and `sqrt(K3y)` for the Mathieson fit (fixed by default via `fix = {0,0,1,1,0,0}`)
-- `correctCharge` (default `false`): if `true`, corrects the total bending/non-bending charges using the Mathieson charge fraction computed at the cluster position before fitting
-- `fix` (default `{0,0,1,1,0,0}`): array of 6 flags to fix fit parameters `{X, Y, sqrtK3x, sqrtK3y, Qb, Qnb}` (1 = fixed, 0 = free); by default K3 parameters are fixed to `k3x`/`k3y`
-- `inFile`, `outFile`: input and output file paths
-- `minADCFit` (default `0`): if positive, discards clusters with at least one digit having `ADCfit < minADCFit`; if negative, keeps only clusters that would be rejected by the positive cut (i.e. clusters with at least one digit having `ADCfit < |minADCFit|`)
+- `errorMode` (default `"MLS"`): type of error used to weight the chi2 of the fit:
+  - `"LS"`: standard error expected from the fit (`sigma = errorAlpha * sqrt(ADCfit)`)
+  - `"MLS"`: standard error (`sigma = errorAlpha * sqrt(ADC)`)
+  - `"MC"`: original noise used in MC (`sigma = 0.5 * (sqrt(nSamples) + errorAlpha)`)
+  - `"MULT_X_Y_Z"`: parameterized noised used in TMC (`sigma = X*sqrt(Q) + Y*Q + Z*Q*sqrt(Q)`)
+  - `"const"`: constant (`sigma = errorAlpha`)
+- `errorAlpha` (default `1.`): scaling factor or additional error applied in some `errorMode`
+- `k3x`, `k3y` (default `0.3`): Mathieson K3 values used to initialize the fit
+- `correctCharge` (default `false`): if `true`, use the corrected bending/non-bending precluster charges with the Mathieson charge fraction computed at the cluster position instead of the raw charges to initialize the fit
+- `fix` (default `{0,0,1,1,0,0}`): array of 6 flags to fix the fit parameters `{X, Y, k3x, k3y, Qb, Qnb}` (1 = fixed, 0 = free); by default K3 parameters are fixed to `k3x`/`k3y`
+- `minADC` (default `14`): if positive, discards preclusters with at least one digit having `ADC < minADC`; if negative, keeps only preclusters that would be rejected by the positive cut (i.e. preclusters with at least one digit having `ADC < |minADC|`)
+- `minADCFit` (default `0`): same as `minADC` but the selection in done with the ADC value expected from the fit
 
 ### Example
 ```shell
-gSystem->Load("libO2MCHGeometryTransformer")
 gSystem->Load("libO2MCHMappingImpl4")
-gSystem->Load("libO2MCHTracking")
-.x ClusterFit.C+(529691, true, "MLS", 1.0, 0.3, 0.3, false, {0,0,1,1,0,0}, "clusters.root", "clusterfit_data.root")
+.x ClusterFit.C+(559410,"clusters_pT1GeV-p10GeV.root",true,"MLS",1.,0.3,0.3,false,{0,0,1,1,0,0},14.,0.)
 ```
 
 ---
@@ -81,61 +79,64 @@ gSystem->Load("libO2MCHTracking")
 ## BuildToyMC.C
 
 ### Description
-- Loop over the clusters from a ClusterFit output (mode `"cut"`) or directly from DATA clusters (mode `"full"`).
-- Regenerate the digits of each selected precluster using the Mathieson response with configurable K3 parameters.
-- Apply a configurable asymmetry model and noise model to the generated charges (see tables below).
-- In `"cut"` + `"fit"` mode, the fit parameters `{X, Y, sqrtK3x, sqrtK3y, Qb, Qnb}` from `fitParameters` are used as initial parameters for digit generation; in `"cut"` + `"none"` mode, the cluster position and measured charges are used.
-- The **true** pre-noise cluster parameters `{X, Y, sqrtK3x, sqrtK3y, Qb_true, Qnb_true}` are stored in the `parameters` branch, used by [ResidualsSparse.C](#residualssparsec) to compute the fluctuation THnSparses.
-
-The output filename is automatically generated: `production/tmc/tmc_<run>_<k3x>_<k3y>_<mode>_<fit>_<asymm>_<noise>_<threshold>.root`.
-
-### Asymmetry modes
-| Mode | Description |
-|---|---|
-| `"none"` | symmetrize charges: `Qb = Qnb = sqrt(Qb * Qnb)` |
-| `"copy"` | copy the asymmetry from the data (or from the fit); the true charges `Qb_true`/`Qnb_true` in `parameters` reflect the actual seeds, not a symmetric reference |
-| `"gaus_XpX"` | apply a Gaussian asymmetry with width `0.055 * XpX` around `sqrt(Qb * Qnb)` |
-
-### Noise modes
-| Mode | Description |
-|---|---|
-| `"none"` | no noise added; `Qb_true`/`Qnb_true` = generated charges without fluctuation |
-| `"MC_XpX"` | Gaussian noise with `sigma = 0.5 * (sqrt(nSamples) + XpX)` |
-| `"MULT_XpX_XpX_XpX"` | Gaussian noise with `sigma = a*sqrt(Q) + b*Q + g*Q*sqrt(Q)` |
-| `"predefined"` | tuned noise per station and cathode (coefficients defined in [ToyMCUtils.h](#toymcutilsh)) |
-
-### Threshold modes
-| Mode | Description |
-|---|---|
-| `"none"` | accept all generated digits regardless of charge |
-| `"gaus"` | Gaussian threshold centred at 22.2 ADC with sigma 2.8 |
-| `"uniform"` | fixed threshold at 22.2 ADC |
-
-### Parameters
-- `run`: run number
-- `inFile`: input file — must be the output of [ClusterFit.C](#clusterfitc) for mode `"cut"`, or a raw `clusters.root` for mode `"full"`
-- `mode`:
-  - `"cut"`: only regenerate clusters that passed the ClusterFit selection (requires `fitParameters` branch)
-  - `"full"`: regenerate all clusters from raw DATA, using the cluster position and measured charges
-- `fit` (only with mode `"cut"`):
-  - `"fit"`: use fitted parameters `{X, Y, sqrtK3x, sqrtK3y, Qb, Qnb}` from `fitParameters` as seeds
-  - `"none"`: use the cluster position and measured charges as seeds
-- `asymm`, `noise`, `threshold`: see tables above
-- `k3x`, `k3y` (default `-1.`): `sqrt(K3x)` and `sqrt(K3y)` for the Mathieson response; `-1` uses the O2 default values for each station
-- `try_tmc` (default `50`): maximum number of attempts to regenerate a cluster within the correct digit subspace before discarding it
+- Loop over clusters selected by [SelectClusters.C](README.md#selectclustersc) and possibly refitted by [ClusterFit.C](#clusterfitc).
+- Apply selections on track angle (< 10°), digit time, mono-cathode precluster, composite precluster, digit charge and expected charge, precluster charge asymmetry and corrected charge asymmetry and fittability.
+- Regenerate the digits of each selected precluster based on the input precluster/cluster/fit informations (bending and non-bending charges, position) and the parameterized detector response (Mathieson K3, noise, asymmetry, threshold).
 
 ### Output
-The output is a root file containing:
-* a tree named `data`. Each entry contains:
-    * the selected cluster, associated track parameters, track time and regenerated digits
-    * the true pre-noise parameters `{X, Y, sqrtK3x, sqrtK3y, Qb_true, Qnb_true}`: `std::array<double, 6>` (branch `parameters`)
+
+The output is a root file named `clusters_XXX.root`, where `XXX` lists the input parameters, and stored at the same location as the input file `inFile` in a subdirectory `inFile__tmc/`. It contains a tree named `data` with branches holding:
+  * the original track parameters and track time (preserved from input)
+  * a new `o2::mch::Cluster` at the simulated position
+  * the generated digits
+  * the **true** parameters `{X, Y, k3x, k3y, Qb, Qnb}` used to generate the precluster. `Qb` and `Qnb` are the simulated precluster bending and non-bending charges including the charge asymmetry generated according to the `asymm` mode.
+
+### Parameters
+
+- `run`: run number
+- `inFile`: input file
+- `mode`:
+  - `"single"` = run the toy MC once per selected precluster and reject only empty or mono-cathode simulated ones
+  - `"retry"` = run the toy MC until the simulated precluster passes the same selections as the input precluster (except the ones requiring a refit) or the maximum number of retries (maxTrials) is reached
+- `selectFittable`: select fittable preclusters (must be enabled if any fit parameter is used, for consistency)
+- `selectCharge` (used for precluster selection):
+  - `"corrected"` = use corrected precluster bending and non-bending charges
+  - `"fit"` = use cluster bending and non-bending charges from fit
+- `selectK3xy` (used for precluster selection):
+  - `"X_Y"` = use k3x = X and k3y = Y values
+  - `"fit"` = use k3x and k3y from fit
+- `pos` (used for precluster selection and generation):
+  - `"original"` = use original cluster position
+  - `"fit"` = use cluster position from fit
+- `genCharge` (used for precluster generation):
+  - `"corrected"` = use corrected precluster bending and non-bending charges
+  - `"fit"` = use cluster bending and non-bending charges from fit
+- `genK3xy` (used for precluster generation):
+  - `"X_Y"` = use k3x = X and k3y = Y values
+  - `"predefined"` = use predefined k3x and k3y values
+  - `"fit"` = use k3x and k3y from fit
+- `asymm`:
+  - `"none"` = no asymmetry
+  - `"copy"` = copy the asymmetry from the data or from the fit
+  - `"gaus_X"` = default asymm function in MC * X
+  - `"tripleGaus"` = triple gaussians
+- `noise`:
+  - `"none"` = no noise
+  - `"MC_X"` = gaussian noise with sigma = 0.5 * (sqrt(nSamples) + X)
+  - `"MULT_X_Y_Z"` = gaussian noise with sigma = X * sqrt(ADC) + Y * ADC + Z * sqrt(ADC) * ADC
+  - `"predefined"` = tuning per-station and cathode (defined in [ToyMCUtils.h](#toymcutilsh))
+- `threshold`:
+  - `"none"` = no threshold (just > 0)
+  - `"gaus"` = gaussian MC threshold + cutoff at 14
+  - `"const"` = constant MC threshold
+- `maxTrials`: number of times the toy MC is retried before the precluster is dropped
+- `minADC`: select preclusters with all digit charges above this threshold (or reject them if minADC < 0)
+- `minADCFit`: select preclusters with all digit charges from the theoretical Mathieson distribution above this threshold (or reject them if minADCFit < 0)
 
 ### Example
 ```shell
-gSystem->Load("libO2MCHGeometryTransformer")
 gSystem->Load("libO2MCHMappingImpl4")
-gSystem->Load("libO2MCHTracking")
-.x BuildToyMC.C+(529691, "clusterfit_data.root", "cut", "fit", "copy", "MULT_1p3_0p0_0p005", "gaus", 0.3, 0.3)
+.x BuildToyMC.C+(559410,"clusters_pT1GeV-p10GeV__fit/newclusters_true_MLS_1_0.3_0.3_false_0-0-1-1-0-0_14_0.root","retry",true,"fit","fit","fit","fit","fit","copy","MULT_1_0_0","gaus",50,14.,5.)
 ```
 
 ---
@@ -173,9 +174,7 @@ The output is a root file (default = `k3sparse.root`) containing:
 
 ### Example
 ```shell
-gSystem->Load("libO2MCHGeometryTransformer")
 gSystem->Load("libO2MCHMappingImpl4")
-gSystem->Load("libO2MCHTracking")
 .x K3Sparse.C+(529691, "clusterfit_data.root", "k3sparse.root")
 ```
 
@@ -212,49 +211,46 @@ All cut parameters are `std::pair<std::optional<double>, std::optional<double>>`
 ## ResidualsSparse.C
 
 ### Description
-- Loop over clusters from a ClusterFit output (DATA or TMC).
-- Apply the same selections as [ClusterFit.C](#clusterfitc): track angle, digit time, mono-cathode rejection, disjoint precluster rejection, fittability, charge asymmetry, K3, and ADC cuts.
-- For each selected digit, fill a 10-dimensional THnSparse per station.
-- If the input comes from [BuildToyMC.C](#buildtoymcc) (branch `parameters` present), two additional THnSparse series are filled. In both cases the residual is `ADC_measured - f_pad(X_true, K3_true) * Q_ref`, where the true position and K3 from the `parameters` branch are used for the Mathieson function, and `Q_ref` is the **true pre-noise charge** from the same branch:
-    * `Noise` series: `Q_ref = Qb_true` or `Qnb_true` (per-cathode true pre-noise charge from `parameters`) → residual = pure electronic noise, regardless of the asymmetry mode
-    * `Total` series: `Q_ref = Q_tot = sqrt(Qb_true * Qnb_true)` (symmetric reference, same for both cathodes) → residual = noise + asymmetry contribution (non-zero when `Qb_true ≠ Qnb_true`)
+- Loop over clusters refitted by [ClusterFit.C](#clusterfitc).
+- Apply selections on track angle (< 10°), digit time, mono-cathode precluster, composite precluster, digit charge and expected charge, precluster charge asymmetry and corrected or fitted charge asymmetry, K3 values and fittability.
+- For each selected digit, fill a 10-dimensional THnSparse per station (see below).
+- If the input comes from [BuildToyMC.C](#buildtoymcc) (branch `parameters` present), two additional THnSparse series are filled, with the following differences:
+  - `Noise` series: `ADC_fit` is replaced by `ADC_true` computed with the MC-truth parameters and corresponding to the true digit charge without noise --> `residuals` = pure electronic noise, regardless of the asymmetry mode
+  - `Total` series: `ADC_fit` is replaced by `ADC_true_woAsymm` computed with the MC-truth parameters except `Qb = Qnb = sqrt(Qb * Qnb)` and corresponding to the true digit charge without noise and charge asymmetry --> `residuals` = electronic noise + charge asymmetry
 
 The THnSparse axes are:
 | Axis | Variable | Description |
 |---|---|---|
 | 0 | `pvalue` | p-value of the Mathieson fit |
-| 1 | `residuals` | `ADC_measured - ADC_fit` for the digit; for `Noise`/`Total` sparses, `ADC_fit = ADC_true` (see axis 2) |
-| 2 | `ADC_fit` | expected ADC from the Mathieson fit: `f_pad(X_fit, K3_fit) * Q_fitted`; for `Noise`/`Total` sparses, this equals `ADC_true = f_pad(X_true, K3_true) * Q_true_cathode` |
-| 3 | `ADC_mes` | measured ADC of the digit |
-| 4 | `ADC_cluster` | total cluster charge `sqrt(Qb * Qnb)` |
-| 5 | `nSamples` | number of time samples used for digitization |
-| 6 | `Asymm` | charge asymmetry `(Qnb - Qb) / (Qnb + Qb)` |
-| 7 | `Wire` | distance to closest wire (0 = top, 1 = crossover, 2 = between) |
+| 1 | `residuals` | `ADC_mes - ADC_fit` |
+| 2 | `ADC_fit` | digit charge expected from the Mathieson fit |
+| 3 | `ADC_mes` | measured digit charge |
+| 4 | `ADC_cluster` | total cluster charge `sqrt(Qb * Qnb)` (same charges as for precluster selections) |
+| 5 | `nSamples` | number of ADC samples associated with the measured digit charge |
+| 6 | `Asymm` | cluster charge asymmetry `(Qnb - Qb) / (Qnb + Qb)` (same charges as for precluster selections) |
+| 7 | `Wire` | position w.r.t. to closest wire (0 = top, 1 = crossover, 2 = between) |
 | 8 | `Cathode` | cathode plane (-1 = non-bending, 1 = bending) |
-| 9 | `fraction` | pad charge fraction `ADC_digit / Qtot_cathode` |
+| 9 | `fraction` | expected cluster charge fraction seen by the digit (computed with same parameters as `ADC_digit`) |
 
 ### Output
-The output is a root file (default = `residuals_sparse.root`) containing:
+The output is a root file stored at the same location as the input file `inFile` and named `inFile__residuals_XXX.root`, where `XXX` lists the input parameters. It contains:
 * `MultiResolutionPreClusterSt1/St2/St345`: Fit sparse (always produced)
 * `MultiResolutionPreClusterNoiseSt1/St2/St345`: Noise sparse (ToyMC only)
 * `MultiResolutionPreClusterTotalSt1/St2/St345`: Total sparse (ToyMC only)
-* `h2ADCtrueVsADCfit_St1/St2/St345`: TH2D of `ADC_true` vs `ADC_fit` per station (ToyMC only) — allows diagnosing the bias between fitted and true expected ADC
+* `h2ADCtrueVsADCfit_St1/St2/St345`: TH2D of `ADC_true` vs `ADC_fit` per station (ToyMC only) — allows diagnosing the bias between fitted and true expected digit charge
 * control canvases (`c_chi2_ndf`, `c_prob`, `c_asymm`, `c_ADCtrueVsADCfit`)
 
 ### Parameters
 - `run`: run number
-- `inFile` (default `"clusters.root"`): input file — must be the output of [ClusterFit.C](#clusterfitc) (DATA or TMC)
-- `outFile` (default `"residuals_sparse.root"`): output file
-- `minADCFit` (default `5`): ADCfit cut (same sign convention as in [ClusterFit.C](#clusterfitc))
-- `minADC` (default `15`): minimum measured ADC threshold — discards clusters with at least one digit having `ADC < minADC`
-- `correctCharge` (default `false`): if `true`, corrects the total bending/non-bending charges using the Mathieson charge fraction before computing the asymmetry and `ADC_cluster`
+- `inFile`: input file — must be the output of [ClusterFit.C](#clusterfitc) (DATA or TMC)
+- `minADC` (default `14`): if positive, discards preclusters with at least one digit having `ADC < minADC`; if negative, keeps only preclusters that would be rejected by the positive cut (i.e. preclusters with at least one digit having `ADC < |minADC|`)
+- `minADCFit` (default `5`): same as `minADC` but the selection in done with the expected digit charge from the fit
+- `useCorrectedCharge` (default `false`): if `true`, uses the corrected bending/non-bending precluster charges instead of the fitted cluster charges for the precluster selection on charge asymmetry and `minADCFit` (in case e.g. bending and non-bending charges were not fitted separately). The same charges are used to fill the THnSparse variables `ADC_cluster` and `Asymm`.
 
 ### Example
 ```shell
-gSystem->Load("libO2MCHGeometryTransformer")
 gSystem->Load("libO2MCHMappingImpl4")
-gSystem->Load("libO2MCHTracking")
-.x ResidualsSparse.C+(529691, "clusterfit_tmc.root", "residuals_tmc.root", 5, 15, false)
+.x ResidualsSparse.C+(559410,"clusters_pT1GeV-p10GeV__fit/newclusters_true_MLS_1_0.3_0.3_false_0-0-1-1-0-0_14_0.root",14.,5.,false)
 ```
 
 ---
@@ -265,29 +261,29 @@ gSystem->Load("libO2MCHTracking")
 - Read the THnSparses produced by [ResidualsSparse.C](#residualssparsec).
 - Automatically detects which sparse types are present in the file (`Fit`, `Noise`, `Total`) and skips those absent (e.g. on DATA input, only `Fit` is present).
 - Apply optional range cuts on the THnSparse axes (see table in [ResidualsSparse.C](#residualssparsec)).
-- Project onto TH2D (residuals vs ADCfit by default), then extract `sigma_output` in ADCfit bins using [ResolutionUtils.h](#resolutionutilsh).
-- Produces one `TList` per `(sparse type × station × cathode)` combination found.
+- Project onto a YvsX TH2D (residuals vs ADCfit by default), then further project it onto Y (residuals) histograms in various X (ADCfit) bins from which the resolution `sigma_output` is extracted via multiple fits using [ResolutionUtils.h](#resolutionutilsh).
 
 ### Output
-The output is a root file (default = `projection_sparse.root`) containing:
-* `TList` named `Residual_<Type>_<Station>_<Cathode>` for each combination found
-  (e.g. `Residual_Fit_St1_Bend`, `Residual_Noise_St2_NBend`, `Residual_Total_St345_Bend`, ...)
-* one canvas per sparse type present: `c_2Dresiduals_Fit`, `c_2Dresiduals_Noise`, `c_2Dresiduals_Total`
+The output is a root file stored at the same location as the input file `inFile` and named `inFile__projection_XXX.root`, where `XXX` lists the input parameters. It contains:
+* a `TList` named `Residual_<SparseType>_<Station>_<Cathode>` for each combination found (e.g. `Residual_Fit_St1_Bend`, `Residual_Noise_St2_NBend`, `Residual_Total_St345_Bend`, ...), which contains the list of Y (residuals) histograms with their latest fit
+* the binning in X (ADCfit) used to project the YvsX TH2D and study the resolution
+* one canvas per sparse type present (`c_2Dresiduals_Fit`, `c_2Dresiduals_Noise`, `c_2Dresiduals_Total`) showing the YvsX TH2D.
 
 ### Parameters
-- `inFile`, `outFile`: input and output file paths
-- `auto_bin` (default `true`): if `true`, adjusts the ADCfit bin width automatically to ensure a minimum number of entries per bin for the sigma extraction
+- `inFile`: input file
+- `binning`: the binning in X (ADCfit) can be adjusted automatically ("auto"), fixed ("fix") or copied from `binRefFile` ("copy")
+- `binRefFile`: reference file from which the binning in X (ADCfit) is taken
 - `projYX` (default `{1, 2}`): axes indices for the 2D projection `{Y axis, X axis}` — default is residuals (axis 1) vs ADCfit (axis 2)
-- `asym`: charge asymmetry range cut (axis 6), e.g. `{-0.1, 0.1}`
-- `chargetot`: total charge range cut (axis 4), in ADC counts
-- `pvalue`: p-value range cut (axis 0), e.g. `{0.05, 1.0}` to reject bad fits
-- `nsamples`: nSamples range cut (axis 5)
-- `fraction`: pad charge fraction range cut (axis 9), e.g. `{0.1, 1.0}`
-- `wire`: wire position cut (axis 7): `"top"`, `"crossover"`, `"between"`, or `""` for no cut
+- `asymm`: cluster charge asymmetry range cut (axis 6), e.g. `{-0.1, 0.1}`
+- `chargetot`: total cluster charge range cut (axis 4), in ADC counts
+- `pvalue`: cluster fit p-value range cut (axis 0), e.g. `{0.05, 1.0}` to reject bad fits
+- `nsamples`: digit nSamples range cut (axis 5)
+- `fraction`: digit exected charge fraction range cut (axis 9), e.g. `{0.1, 1.0}`
+- `wire`: cluster vs wire position cut (axis 7): `"top"`, `"crossover"`, `"between"`, or `""` for no cut
 
 ### Example
 ```shell
-.x ProjectionSparse.C+("residuals_tmc.root", "projection_tmc.root", true, {1,2}, {-0.1, 0.1})
+.x ProjectionSparse.C+("newclusters_true_MLS_1_0.3_0.3_false_0-0-1-1-0-0_14_0__residuals_14_5_false.root","auto")
 ```
 
 ---
@@ -329,25 +325,26 @@ The output is a root file (default = `resolution_ratio.root`) containing:
 
 # Utils
 
-## ToyMCUtils.h
-
-Contains the core functions for ToyMC digit generation used by [BuildToyMC.C](#buildtoymcc):
-- `TMC(digits, time, deId, param, asymm, noise, threshold)`: main ToyMC function, regenerates the digits of a precluster using the Mathieson response
-- `GenerateAsymm(chargeB, chargeNB, mode)`: applies the asymmetry model to the pre-generation charges
-- `AddNoise(charge, nSamples, mode, deId, isBending)`: adds noise to a single pad charge after Mathieson integration
-- `IsAboveThreshold(charge, mode)`: applies the digitization threshold
-
-## ResolutionUtils.h
-
-Contains the functions to fill the THnSparses and extract the sigma of the residuals distribution, used by [ResidualsSparse.C](#residualssparsec) and [ProjectionSparse.C](#projectionsparsec):
-- `FillResolutionInfo(digit, ADC_fit, plane, parameters, hSparse)`: fills one entry in a 10D THnSparse from a digit and a 6-element cluster parameter vector `{Q_tot, Asymm, Wire, pvalue, Qb_tot, Qnb_tot}`
-- `Resolution(list, h2D, statistic, auto_bin)`: extracts `sigma_output` vs ADCfit from a TH2D and stores the results in a TList
-- `CreatePreClusterInfoMULTI(extension)`: creates a 10D THnSparse with the standard axis binning
-
 ## FitUtils.h
 
 Contains the Mathieson fit function used by [ClusterFit.C](#clusterfitc):
-- `Fit(digits, param, fix, fitAsymm, errorMode, errorAlpha)`: runs the Minuit fit on a precluster and returns the ROOT fit result
+- `ROOT::Fit::FitResult Fit(const std::vector<Digit>& digits, const std::array<double, 6> param, const std::array<int, 6> fix, bool fitAsymm, ErrorFunc error)`: runs the Minuit fit on a precluster and returns the ROOT fit result
+
+## ToyMCUtils.h
+
+Contains the core functions for ToyMC digit generation used by [BuildToyMC.C](#buildtoymcc):
+- `void TMC(std::vector<Digit>& digits, int32_t time, int deId, std::array<double, 6> param, GenerateAsymm generateAsymm, AddNoise addNoise, IsAboveThreshold isAboveThreshold)`: main ToyMC function: regenerates the digits of a precluster simulating the detector response
+- `AddNoise GetAddNoiseFunc(std::string mode)`: returns the function adding the noise to the digit charge after Mathieson integration
+- `GenerateAsymm GetGenerateAsymmFunc(std::string mode)`: returns the function generating the cluster charge asymmetry
+- `IsAboveThreshold GetIsAboveThresholdFunc(std::string mode)`: returns the function selecting digit charges above threshold
+
+## ResolutionUtils.h
+
+Contains the functions to fill the THnSparses and study the digit charge resolution, used by [ResidualsSparse.C](#residualssparsec) and [ProjectionSparse.C](#projectionsparsec):
+- `THnSparseD* CreatePreClusterInfoMULTI(const char* extension = "")`: creates the THnSparse (10 axes) with digit and cluster informations
+- `void FillResolutionInfo(const Digit& digit, double ADC_fit, double plane, const std::vector<double>& parameters, THnSparseD* h)`: fills one entry of the THnSparse created by `CreatePreClusterInfoMULTI`
+- `SetupBinsFunc GetSetupBinsFunc(std::string binning = "auto", std::string binRefFile = "")`: returns the function that will define the binning in X to study the resolution versus X from a YvxX TH2D
+- `TList* Resolution(const TH2D* hist2D, const Intervals& intervals)`: projects the residuals vs ADC_fit 2D histograms in various bins of ADC_fit defined by `intervals`, fit the residuals distributions to extract the resolution `sigma_output` and returns them.
 
 ## PlotsUtils.h
 
