@@ -240,7 +240,7 @@ IsAboveThreshold GetIsAboveThresholdFunc(std::string mode)
 }
 
 //_________________________________________________________________________________________________
-void TMC(std::vector<Digit>& digits, int32_t time, int deId, std::array<double, 6> param,
+void TMC(std::vector<Digit>& digits, int32_t time, int deId, std::array<double, 6>& param,
          GenerateAsymm generateAsymm, AddNoise addNoise, IsAboveThreshold isAboveThreshold)
 {
   static const Response response[] = {{o2::mch::Station::Type1}, {o2::mch::Station::Type2345}};
