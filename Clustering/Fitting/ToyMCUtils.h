@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <exception>
 #include <functional>
 #include <random>
 #include <string>
@@ -13,6 +12,7 @@
 #include "MCHSimulation/Response.h"
 #include "Framework/Logger.h"
 
+#include "ConfUtils.h"
 #include "DigitUtils.h"
 #include "PreClusterUtils.h"
 
@@ -30,34 +30,6 @@ typedef std::function<bool(double)> IsAboveThreshold;
 
 // generate random numbers
 std::mt19937 mRandom{std::random_device{}()};
-
-//_________________________________________________________________________________________________
-bool extractValue(const std::string& str, size_t a, size_t b, double& value)
-{
-  /// extract the value from the string at the location [a, b[
-
-  // check the location
-  if (a >= b || b > str.size()) {
-    return false;
-  }
-
-  try {
-    std::string sub = str.substr(a, b - a);
-
-    size_t idx;
-    double tmp = std::stod(sub, &idx);
-
-    // check that the full sub-string is numerical
-    if (idx != sub.size() || !std::isfinite(tmp)) {
-      return false;
-    }
-
-    value = tmp;
-    return true;
-  } catch (const std::exception&) {
-    return false;
-  }
-}
 
 //_________________________________________________________________________________________________
 std::pair<double, double> GetK3xK3y(std::string k3xy, bool genMode)
@@ -87,27 +59,6 @@ std::pair<double, double> GetK3xK3y(std::string k3xy, bool genMode)
 }
 
 //_________________________________________________________________________________________________
-void AddConfiguredNoise(double& charge, int iSt, bool isBending)
-{
-
-  // tuning per-station and cathode
-  static constexpr std::array<std::array<double, 2>, 3> alpha = {{{1.3, 1.3}, {0.79, 0.82}, {0.77, 0.93}}};
-  static constexpr std::array<std::array<double, 2>, 3> beta = {{{-0.085, -0.095}, {0.0058, 0.012}, {-0.034, -0.068}}};
-  static constexpr std::array<std::array<double, 2>, 3> gamma = {{{0.0048, 0.005}, {0.0067, 0.0071}, {0.004, 0.006}}};
-
-  static std::normal_distribution mNoise{0., 1.};
-  const int cathodeIndex = isBending ? 0 : 1;
-
-  const double a = alpha[iSt][cathodeIndex];
-  const double b = beta[iSt][cathodeIndex];
-  const double g = gamma[iSt][cathodeIndex];
-
-  const double sqrtQ = std::sqrt(charge);
-  const double sigma = a * sqrtQ + b * charge + g * charge * sqrtQ;
-  charge += mNoise(mRandom) * sigma;
-}
-
-//_________________________________________________________________________________________________
 AddNoise GetAddNoiseFunc(std::string mode)
 {
   /// return the function adding the noise to the digit charge
@@ -119,42 +70,28 @@ AddNoise GetAddNoiseFunc(std::string mode)
 
   // MC noise + constant : 0.5 * (sqrt(nSamples) + alpha)
   if (mode.rfind("MC_", 0) == 0) {
-    double alpha;
-    size_t p = mode.find('_');
-    if (mode.find('_', p + 1) != std::string::npos || !extractValue(mode, p + 1, mode.size(), alpha)) {
-      LOGP(error, "GetAddNoiseFunc: failed to parse {}", mode);
-      exit(-1);
-    }
-    return [alpha](double& charge, uint32_t nSamples, int, bool) -> void {
-      static std::normal_distribution mNoiseMC{0., 0.5};
-      charge += mNoiseMC(mRandom) * (std::sqrt(static_cast<double>(nSamples)) + alpha);
+    auto noise = MCNoiseFunc(mode);
+    return [noise](double& charge, uint32_t nSamples, int, bool) -> void {
+      static std::normal_distribution mNoise{0., 1.};
+      charge += mNoise(mRandom) * noise(static_cast<double>(nSamples));
     };
   }
 
   // parameterized noise : alpha * sqrt(charge) + beta * charge + gamma * charge^(3/2)
   if (mode.rfind("MULT_", 0) == 0) {
-    double a, b, g;
-    size_t p1 = mode.find('_');
-    size_t p2 = mode.find('_', p1 + 1);
-    size_t p3 = mode.find('_', p2 + 1);
-    if (mode.find('_', p3 + 1) != std::string::npos || !extractValue(mode, p1 + 1, p2, a) ||
-        !extractValue(mode, p2 + 1, p3, b) || !extractValue(mode, p3 + 1, mode.size(), g)) {
-      LOGP(error, "GetAddNoiseFunc: failed to parse {}", mode);
-      exit(-1);
-    }
-    return [a, b, g](double& charge, uint32_t, int, bool) -> void {
+    auto noise = MULTNoiseFunc(mode);
+    return [noise](double& charge, uint32_t, int, bool) -> void {
       static std::normal_distribution mNoise{0., 1.};
-      const double sqrtQ = std::sqrt(charge);
-      const double sigma = a * sqrtQ + b * charge + g * charge * sqrtQ;
-      charge += mNoise(mRandom) * sigma;
+      charge += mNoise(mRandom) * noise(charge);
     };
   }
 
-  // tuned noise
+  // configured noise
   if (mode == "predefined") {
     return [](double& charge, uint32_t, int deId, bool isBending) -> void {
+      static std::normal_distribution mNoise{0., 1.};
       int iSt = (deId < 300) ? 0 : ((deId < 500) ? 1 : 2);
-      AddConfiguredNoise(charge, iSt, isBending);
+      charge += mNoise(mRandom) * ConfiguredNoise(charge, iSt, isBending);
     };
   }
 

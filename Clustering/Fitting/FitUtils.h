@@ -1,7 +1,6 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <exception>
 #include <functional>
 #include <string>
 #include <tuple>
@@ -14,38 +13,12 @@
 #include "DataFormatsMCH/Digit.h"
 #include "MCHMappingInterface/Segmentation.h"
 
+#include "ConfUtils.h"
+
 using o2::mch::Digit;
 
 // parameters are (adc, sample, adcFit), used or not depending on the function
 typedef std::function<double(double, double, double)> ErrorFunc;
-
-//_________________________________________________________________________________________________
-bool extractValue(const std::string& str, size_t a, size_t b, double& value)
-{
-  /// extract the value from the string at the location [a, b[
-
-  // check the location
-  if (a >= b || b > str.size()) {
-    return false;
-  }
-
-  try {
-    std::string sub = str.substr(a, b - a);
-
-    size_t idx;
-    double tmp = std::stod(sub, &idx);
-
-    // check that the full sub-string is numerical
-    if (idx != sub.size() || !std::isfinite(tmp)) {
-      return false;
-    }
-
-    value = tmp;
-    return true;
-  } catch (const std::exception&) {
-    return false;
-  }
-}
 
 //_________________________________________________________________________________________________
 std::function<double(double, double, double)> MathiesonIntegrate(bool fixK3, double k3 = 0.3)
@@ -100,24 +73,15 @@ ErrorFunc GetErrorFunc(std::string mode, double alpha)
   // MC noise + constant
   if (mode == "MC") {
     return [alpha](double, double sample, double) -> double {
-      return 0.5 * (std::sqrt(sample) + alpha);
+      return MCNoise(sample, alpha);
     };
   }
 
   // parameterized
   if (mode.starts_with("MULT_")) {
-    double a, b, g;
-    size_t p1 = mode.find('_');
-    size_t p2 = mode.find('_', p1 + 1);
-    size_t p3 = mode.find('_', p2 + 1);
-    if (mode.find('_', p3 + 1) != std::string::npos || !extractValue(mode, p1 + 1, p2, a) ||
-        !extractValue(mode, p2 + 1, p3, b) || !extractValue(mode, p3 + 1, mode.size(), g)) {
-      LOGP(error, "Error: failed to parse {}", mode);
-      exit(-1);
-    }
-    return [a, b, g](double adc, double, double) -> double {
-      const double sqrtQ = std::sqrt(adc);
-      return a * sqrtQ + b * adc + g * adc * sqrtQ;
+    auto noise = MULTNoiseFunc(mode);
+    return [noise](double adc, double, double) -> double {
+      return noise(adc);
     };
   }
 
