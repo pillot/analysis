@@ -63,6 +63,8 @@ AddNoise GetAddNoiseFunc(std::string mode)
 {
   /// return the function adding the noise to the digit charge
 
+  static std::normal_distribution mNoise{0., 1.};
+
   // no noise
   if (mode == "none") {
     return [](double&, uint32_t, int, bool) -> void {};
@@ -72,7 +74,6 @@ AddNoise GetAddNoiseFunc(std::string mode)
   if (mode.rfind("MC_", 0) == 0) {
     auto noise = MCNoiseFunc(mode);
     return [noise](double& charge, uint32_t nSamples, int, bool) -> void {
-      static std::normal_distribution mNoise{0., 1.};
       charge += mNoise(mRandom) * noise(static_cast<double>(nSamples));
     };
   }
@@ -81,7 +82,6 @@ AddNoise GetAddNoiseFunc(std::string mode)
   if (mode.rfind("MULT_", 0) == 0) {
     auto noise = MULTNoiseFunc(mode);
     return [noise](double& charge, uint32_t, int, bool) -> void {
-      static std::normal_distribution mNoise{0., 1.};
       charge += mNoise(mRandom) * noise(charge);
     };
   }
@@ -89,7 +89,6 @@ AddNoise GetAddNoiseFunc(std::string mode)
   // configured noise
   if (mode == "predefined") {
     return [](double& charge, uint32_t, int deId, bool isBending) -> void {
-      static std::normal_distribution mNoise{0., 1.};
       int iSt = (deId < 300) ? 0 : ((deId < 500) ? 1 : 2);
       charge += mNoise(mRandom) * ConfiguredNoise(charge, iSt, isBending);
     };
